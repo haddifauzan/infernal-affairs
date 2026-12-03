@@ -16,6 +16,10 @@ laporan_assets/
 tools/
 scratch/
 
+# Local LLM API keys & config (NEVER commit secrets)
+llm_config.json
+.env
+
 # Internal planning and drafting markdown files (Keep README.md clean for submission)
 *.md
 !README.md
