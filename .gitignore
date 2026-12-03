@@ -20,6 +20,7 @@ scratch/
 llm_config.json
 .env
 
-# Internal planning and drafting markdown files (Keep README.md clean for submission)
+# Internal planning and drafting markdown files (Keep README.md and active PLAN_TAHAP_5.md tracked)
 *.md
 !README.md
+!PLAN_TAHAP_5.md
