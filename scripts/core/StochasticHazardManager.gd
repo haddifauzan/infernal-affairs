@@ -11,6 +11,7 @@ signal hazard_warning_started(fissure_tiles: Array[Vector2i])
 signal hazard_erupted(fissure_tiles: Array[Vector2i])
 signal hazard_dormant(fissure_tiles: Array[Vector2i])
 signal minion_hazard_scorched(minion: Node2D, tile: Vector2i)
+signal ally_hazard_scorched(ally: Node2D, tile: Vector2i)
 signal player_hazard_damaged(damage: int, tile: Vector2i)
 
 enum HazardPhase {
@@ -44,6 +45,7 @@ var force_eruption_active: bool = false
 var grid_manager: GridManager = null
 var player: Node2D = null
 var active_minions: Array = []
+var active_allies: Array = []
 
 # Player damage rate limiter
 var player_damage_cooldown: float = 0.0
@@ -159,6 +161,13 @@ func register_minion(minion: Node2D) -> void:
 func unregister_minion(minion: Node2D) -> void:
 	active_minions.erase(minion)
 
+func register_ally(ally: Node2D) -> void:
+	if not active_allies.has(ally):
+		active_allies.append(ally)
+
+func unregister_ally(ally: Node2D) -> void:
+	active_allies.erase(ally)
+
 func _process(delta: float) -> void:
 	pulse_time += delta
 	if player_damage_cooldown > 0.0:
@@ -260,6 +269,17 @@ func _check_collisions(_delta: float) -> void:
 			var m_pos: Vector2i = m.grid_pos
 			if fissure_tiles.has(m_pos):
 				_apply_minion_scorched(m, m_pos)
+
+	# 3. Ally agent check (-50 HP + knockback)
+	for a in active_allies:
+		if is_instance_valid(a) and ("grid_pos" in a) and ("is_recovering" in a) and not a.is_recovering:
+			if "is_disbanding" in a and a.is_disbanding:
+				continue
+			var a_pos: Vector2i = a.grid_pos
+			if fissure_tiles.has(a_pos):
+				if a.has_method("on_hazard_eruption_hit"):
+					a.on_hazard_eruption_hit(a_pos)
+				ally_hazard_scorched.emit(a, a_pos)
 
 func _apply_player_lava_damage(tile: Vector2i) -> void:
 	if not is_instance_valid(player):

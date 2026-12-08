@@ -53,6 +53,22 @@ var hazard_manager: StochasticHazardManager = null
 var mdp_debug_hud: MDPDebugHUD = null
 var active_dropped_shards: Array[DroppedShardEntity] = []
 
+# --- Tahap 5: LLM-Powered Multi-Agent System (MAS + MCP + Memory) ---
+const AgentMessageBoardScript = preload("res://scripts/core/AgentMessageBoard.gd")
+const MCPGameBridgeScript = preload("res://scripts/core/MCPGameBridge.gd")
+const LLMAgentControllerScript = preload("res://scripts/core/LLMAgentController.gd")
+const CommandNoteHUDScript = preload("res://scripts/UI/CommandNoteHUD.gd")
+const MASDebugHUDScript = preload("res://scripts/UI/MASDebugHUD.gd")
+
+var ally_scene: PackedScene = preload("res://scenes/AllyAgent.tscn")
+var message_board: AgentMessageBoard = null
+var mcp_bridge: MCPGameBridge = null
+var llm_controller: LLMAgentController = null
+var command_note_hud: CommandNoteHUD = null
+var mas_debug_hud: MASDebugHUD = null
+var spawned_allies: Array[AllyAgent] = []
+var farewell_dialogue_panel: PanelContainer = null
+
 # --- Tahap 3: NPC Entities ---
 var minion_scene: PackedScene = preload("res://scenes/Minion.tscn")
 var guard_scene: PackedScene  = preload("res://scenes/Guard.tscn")
@@ -284,6 +300,9 @@ func start_new_game() -> void:
 	# Place map props (Gate, Warning Sign, Throne)
 	_place_map_props()
 
+	# Tahap 5: Initialize Ally Squad, Message Board, MCP Bridge, LLM Controller & HUDs
+	_setup_tahap5_mas_and_llm()
+
 	# Camera limits & setup
 	camera.position = player.position
 	camera.zoom = Vector2(target_zoom, target_zoom)
@@ -295,7 +314,7 @@ func start_new_game() -> void:
 	_update_algo_label()
 	_update_player_stats_hud()
 	_update_debug_hud()
-	info_label.text = "Infernal Affairs - Tahap 4  |  Scroll/[-][+] Zoom  |  [M] MDP HUD  |  [L] Lv-Up  |  [Tab] A*/UCS  |  [P] Pause"
+	info_label.text = "Infernal Affairs - Tahap 5  |  [T] Command Ally  |  [N] MAS HUD  |  [M] MDP HUD  |  [L] Lv-Up  |  [Tab] A*/UCS  |  [P] Pause"
 
 func _on_grid_updated() -> void:
 	arena_map.build_map(grid_manager)
@@ -367,6 +386,7 @@ func _spawn_minions() -> void:
 			minion.set_hazard_manager(hazard_manager)
 		minion.hazard_scorched.connect(_on_minion_hazard_scorched)
 		minion.intercepted_by_player.connect(_on_minion_intercepted_by_player)
+		minion.intercepted_by_ally.connect(_on_minion_intercepted_by_ally)
 		minion.mdp_policy_shifted.connect(_on_minion_policy_shifted)
 
 		minion.defeated.connect(_on_minion_defeated)
@@ -389,6 +409,10 @@ func _cleanup_npcs() -> void:
 		if is_instance_valid(m):
 			m.queue_free()
 	spawned_minions.clear()
+	for a in spawned_allies:
+		if is_instance_valid(a):
+			a.queue_free()
+	spawned_allies.clear()
 	if is_instance_valid(guard_entity):
 		guard_entity.queue_free()
 		guard_entity = null
@@ -627,6 +651,180 @@ func _build_mdp_hud() -> void:
 	)
 	$CanvasLayer.add_child(mdp_debug_hud)
 	_reposition_hud_panels()
+
+# ---------------------------------------------------------------
+# TAHAP 5: LLM-POWERED MULTI-AGENT SYSTEM (MAS + MCP + MEMORY)
+# ---------------------------------------------------------------
+func _setup_tahap5_mas_and_llm() -> void:
+	# Cleanup previous instances if restarting
+	if is_instance_valid(message_board):
+		message_board.queue_free()
+	if is_instance_valid(mcp_bridge):
+		mcp_bridge.queue_free()
+	if is_instance_valid(llm_controller):
+		llm_controller.queue_free()
+	if is_instance_valid(command_note_hud):
+		command_note_hud.queue_free()
+	if is_instance_valid(mas_debug_hud):
+		mas_debug_hud.queue_free()
+	if is_instance_valid(farewell_dialogue_panel):
+		farewell_dialogue_panel.queue_free()
+		farewell_dialogue_panel = null
+
+	message_board = AgentMessageBoardScript.new()
+	message_board.name = "AgentMessageBoard"
+	message_board.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(message_board)
+
+	# Spawn 3 Ally Agents in Sacred Well Sanctuary
+	spawned_allies.clear()
+	var ally_spawns: Array[Vector2i] = [
+		Vector2i(21, 45),
+		Vector2i(25, 45),
+		Vector2i(29, 45)
+	]
+	for i in range(3):
+		var ally: AllyAgent = ally_scene.instantiate() as AllyAgent
+		ally.name = "Ally_%d" % (i + 1)
+		ally.process_mode = Node.PROCESS_MODE_PAUSABLE
+		add_child(ally)
+		ally.initialize("Ally-%d" % (i + 1), i, grid_manager, ally_spawns[i], player, hazard_manager, message_board)
+		ally.set_world_arrays(spawned_minions, active_dropped_shards)
+		ally.collected_shard.connect(_on_ally_collected_shard)
+		ally.knocked_out.connect(_on_ally_knocked_out)
+		ally.hazard_damaged.connect(_on_ally_hazard_damaged)
+		spawned_allies.append(ally)
+
+	# MCP Bridge
+	mcp_bridge = MCPGameBridgeScript.new()
+	mcp_bridge.name = "MCPGameBridge"
+	mcp_bridge.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(mcp_bridge)
+	mcp_bridge.initialize(player, hazard_manager, message_board, spawned_allies, spawned_minions, active_dropped_shards)
+
+	# LLM Agent Controller
+	llm_controller = LLMAgentControllerScript.new()
+	llm_controller.name = "LLMAgentController"
+	add_child(llm_controller)
+	llm_controller.initialize(mcp_bridge, message_board)
+
+	# Command Note HUD (Briefing Awal + Live Re-Command)
+	command_note_hud = CommandNoteHUDScript.new() as CommandNoteHUD
+	command_note_hud.name = "CommandNoteHUD"
+	command_note_hud.visible = false
+	command_note_hud.pause_state_requested.connect(_on_command_hud_pause_requested)
+	$CanvasLayer.add_child(command_note_hud)
+	command_note_hud.initialize(llm_controller, spawned_allies)
+
+	# Center CommandNoteHUD
+	var vp_size := get_viewport_rect().size
+	command_note_hud.position = Vector2(maxf(16.0, (vp_size.x - 540.0) * 0.5), maxf(24.0, (vp_size.y - 420.0) * 0.5))
+
+	# MAS Debug HUD (Toggle with [N])
+	mas_debug_hud = MASDebugHUDScript.new() as MASDebugHUD
+	mas_debug_hud.name = "MASDebugHUD"
+	mas_debug_hud.visible = false
+	mas_debug_hud.position = Vector2(16.0, 95.0)
+	$CanvasLayer.add_child(mas_debug_hud)
+	mas_debug_hud.initialize(message_board, mcp_bridge, llm_controller)
+
+	# Open Briefing Awal automatically on game start (auto-pauses cleanly)
+	command_note_hud.call_deferred("open_initial_briefing")
+
+func _on_command_hud_pause_requested(should_pause: bool) -> void:
+	if is_in_battle or is_game_over:
+		return
+	get_tree().paused = should_pause
+
+func _on_minion_intercepted_by_ally(minion: MinionEntity, ally: Node2D, elem: String) -> void:
+	_spawn_dropped_shard(minion.grid_pos, elem)
+	var a_name: String = ally.agent_id if (is_instance_valid(ally) and "agent_id" in ally) else "Ally"
+	_show_floating_alert("⚔ %s mencegat Minion! Shard %s pecah/rusak!" % [a_name, elem], Color(0.35, 0.90, 1.0))
+	if is_instance_valid(logic_engine):
+		logic_engine.tell("MinionSabotaged_" + elem)
+
+func _on_ally_collected_shard(ally: AllyAgent, elem: String) -> void:
+	var leveled_up: bool = GameState.add_exp(10)
+	_play_sfx(sfx_deliver_shard)
+	if leveled_up:
+		_show_floating_alert("✦ %s amankan Shard %s rusak! LEVEL UP KE %d! (+10 EXP, +15 HP)" % [ally.agent_id, elem, GameState.level], Color(1.0, 0.85, 0.1))
+	else:
+		_show_floating_alert("✦ %s amankan Shard %s rusak! (+10 EXP Player, +15 HP Ally)" % [ally.agent_id, elem], Color(0.35, 1.0, 0.7))
+	_update_player_stats_hud()
+
+func _on_ally_knocked_out(ally: AllyAgent, reason: String) -> void:
+	if is_instance_valid(llm_controller):
+		llm_controller.memory.record_failure_reflection(ally.agent_id, "Tumbang (%s)" % reason)
+	_show_floating_alert("⚠ %s tumbang (%s)! Recovering 30s di Sanctuary." % [ally.agent_id, reason], Color(1.0, 0.45, 0.3))
+
+func _on_ally_hazard_damaged(ally: AllyAgent, damage: int, _tile: Vector2i) -> void:
+	if is_instance_valid(llm_controller):
+		llm_controller.memory.record_failure_reflection(ally.agent_id, "Terkena Erupsi Magma di bridge_mid (-%d HP)" % damage)
+	_show_floating_alert("🔥 %s tersengat Erupsi bridge_mid! (-%d HP)" % [ally.agent_id, damage], Color(1.0, 0.35, 0.15))
+
+func _trigger_ally_farewell_and_disband() -> void:
+	if spawned_allies.is_empty():
+		return
+	if is_instance_valid(farewell_dialogue_panel):
+		return
+
+	get_tree().paused = true
+	farewell_dialogue_panel = PanelContainer.new()
+	farewell_dialogue_panel.name = "AllyFarewellDialogue"
+	farewell_dialogue_panel.process_mode = Node.PROCESS_MODE_ALWAYS
+	farewell_dialogue_panel.custom_minimum_size = Vector2(520, 175)
+
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.09, 0.15, 0.96)
+	sb.border_width_left = 2
+	sb.border_width_top = 2
+	sb.border_width_right = 2
+	sb.border_width_bottom = 2
+	sb.border_color = Color(0.35, 0.90, 1.0, 0.9)
+	sb.corner_radius_top_left = 10
+	sb.corner_radius_top_right = 10
+	sb.corner_radius_bottom_left = 10
+	sb.corner_radius_bottom_right = 10
+	sb.content_margin_left = 18
+	sb.content_margin_top = 14
+	sb.content_margin_right = 18
+	sb.content_margin_bottom = 14
+	farewell_dialogue_panel.add_theme_stylebox_override("panel", sb)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	farewell_dialogue_panel.add_child(vbox)
+
+	var title_lbl := Label.new()
+	title_lbl.text = "✦ ALLY SQUAD (Ally-1, Ally-2, Ally-3) — TUGAS SELESAI ✦"
+	title_lbl.add_theme_color_override("font_color", Color(0.35, 0.92, 1.0))
+	title_lbl.add_theme_font_size_override("font_size", 13)
+	vbox.add_child(title_lbl)
+
+	var body_lbl := Label.new()
+	body_lbl.text = "\"Gerbang Istana telah terbuka dan jalur suplai Wilderness berhasil kami amankan! Tugas kami di sini sudah selesai — sisanya kami serahkan padamu untuk menaklukkan Demon Lord. Sampai jumpa!\""
+	body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body_lbl.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	body_lbl.add_theme_font_size_override("font_size", 12)
+	vbox.add_child(body_lbl)
+
+	var btn_ok := Button.new()
+	btn_ok.text = "Lanjutkan & Lepas Ally Squad"
+	btn_ok.pressed.connect(func():
+		if is_instance_valid(farewell_dialogue_panel):
+			farewell_dialogue_panel.queue_free()
+			farewell_dialogue_panel = null
+		get_tree().paused = false
+		for a in spawned_allies:
+			if is_instance_valid(a):
+				a.start_farewell_fly_away()
+		spawned_allies.clear()
+	)
+	vbox.add_child(btn_ok)
+
+	$CanvasLayer.add_child(farewell_dialogue_panel)
+	var vp_size := get_viewport_rect().size
+	farewell_dialogue_panel.position = Vector2(maxf(16.0, (vp_size.x - 520.0) * 0.5), maxf(24.0, vp_size.y - 210.0))
 
 func _on_guard_awakened(dialog_text: String) -> void:
 	if is_instance_valid(guard_entity):
@@ -1151,6 +1349,7 @@ func _on_gate_unlocked() -> void:
 		demon.recalculate_path()
 
 	_show_floating_alert("Gerbang Istana Neraka Terbuka!", Color(0.3, 1.0, 0.6))
+	_trigger_ally_farewell_and_disband()
 
 func _on_key_obtained() -> void:
 	_show_floating_alert("Castle Key diperoleh!", Color(1.0, 0.75, 0.0))
@@ -1442,6 +1641,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			target_zoom = 1.0
 			return
 
+		# Protect typing when CommandNoteHUD text field has focus
+		if is_instance_valid(command_note_hud) and command_note_hud.visible:
+			if event.keycode == KEY_ESCAPE:
+				command_note_hud.close_panel()
+				return
+			if command_note_hud.is_typing_note():
+				return
+
 		# P key or Escape key to toggle Pause / Concept briefing
 		if event.keycode == KEY_P:
 			_toggle_pause_game()
@@ -1487,6 +1694,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_M:
 				if is_instance_valid(mdp_debug_hud):
 					mdp_debug_hud.visible = not mdp_debug_hud.visible
+			KEY_N:
+				if is_instance_valid(mas_debug_hud):
+					mas_debug_hud.visible = not mas_debug_hud.visible
+					if mas_debug_hud.visible:
+						mas_debug_hud.refresh_display()
+			KEY_T:
+				if is_instance_valid(command_note_hud):
+					if command_note_hud.visible:
+						command_note_hud.close_panel()
+					else:
+						command_note_hud.open_live_command()
 			KEY_H:
 				_toggle_player_hud()
 

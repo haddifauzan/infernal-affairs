@@ -9,6 +9,7 @@ signal supply_delivered(minion: MinionEntity, target_name: String, elem: String)
 signal shard_harvested(minion: MinionEntity, elem: String)
 signal hazard_scorched(minion: MinionEntity, elem: String)
 signal intercepted_by_player(minion: MinionEntity, elem: String)
+signal intercepted_by_ally(minion: MinionEntity, ally: Node2D, elem: String)
 signal mdp_policy_shifted(minion: MinionEntity, action: int, belief: float)
 
 var grid_manager: GridManager
@@ -257,6 +258,31 @@ func on_intercepted_by_player() -> void:
 		_update_alert_badge()
 		intercepted_by_player.emit(self, dropped)
 		request_new_plan()
+
+## Tahap 5: Intercepted by Ally Agent (Stun 2.5s + Knockback + Drops shattered shard)
+func on_intercepted_by_ally(ally: Node2D) -> void:
+	var dropped: String = carried_element
+	if carried_element != "":
+		carried_element = ""
+		_update_shard_indicator()
+
+	wait_timer = 2.5
+	panic_timer = 2.5
+	_update_alert_badge()
+
+	# Knockback 1 tile away from ally if walkable
+	if grid_manager and is_instance_valid(ally) and ("grid_pos" in ally):
+		var away := Vector2i(signi(grid_pos.x - ally.grid_pos.x), signi(grid_pos.y - ally.grid_pos.y))
+		if away == Vector2i.ZERO:
+			away = Vector2i(0, 1)
+		var push_pos := grid_pos + away
+		if grid_manager.is_valid(push_pos.x, push_pos.y):
+			grid_pos = push_pos
+			target_world_pos = grid_manager.grid_to_world(grid_pos)
+
+	if dropped != "":
+		intercepted_by_ally.emit(self, ally, dropped)
+	request_new_plan()
 
 func set_algorithm(algo: String) -> void:
 	current_algorithm = algo.to_lower()

@@ -1,0 +1,495 @@
+class_name LLMAgentController
+extends Node
+
+## LLMAgentController.gd
+## LLM Agent Loop for Tahap 5 (Modul 10):
+##   - Chain-of-Thought (CoT) + Self-Critique JSON Output
+##   - In-Loop Verification (max 1x retry on MCP Guardrail error)
+##   - 3-Layer Failover: Gemini (gemini-2.5-flash) -> Groq (llama-3.3-70b-versatile) -> Offline Fallback
+##   - Supports Single Agent ("Ally-1/2/3") & 1x Orchestrator ("All")
+
+signal mode_changed(mode_label: String)
+signal reasoning_updated(agent_id: String, cot_entry: Dictionary)
+signal command_completed(target: String, success: bool, mode_used: String)
+signal api_config_updated()
+
+const USER_CFG_PATH: String = "user://llm_config.cfg"
+const LOCAL_JSON_PATH: String = "res://llm_config.json"
+
+const GEMINI_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+const GROQ_ENDPOINT: String = "https://api.groq.com/openai/v1/chat/completions"
+const HTTP_TIMEOUT_SEC: float = 12.0
+
+var memory: AgentMemory = AgentMemory.new()
+var mcp_bridge: MCPGameBridge = null
+var message_board: AgentMessageBoard = null
+
+var gemini_api_key: String = ""
+var groq_api_key: String = ""
+var active_mode_label: String = "OFFLINE FALLBACK"
+
+var http_request: HTTPRequest = null
+var is_busy: bool = false
+var _pending_ctx: Dictionary = {}
+
+# History for MASDebugHUD
+const MAX_COT_HISTORY: int = 20
+var cot_history: Array[Dictionary] = []
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	http_request = HTTPRequest.new()
+	http_request.name = "LLMHttpRequest"
+	http_request.timeout = HTTP_TIMEOUT_SEC
+	http_request.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(http_request)
+	http_request.request_completed.connect(_on_http_request_completed)
+	reload_api_keys()
+
+func initialize(bridge: MCPGameBridge, board: AgentMessageBoard) -> void:
+	mcp_bridge = bridge
+	message_board = board
+	reload_api_keys()
+
+func reload_api_keys() -> void:
+	gemini_api_key = ""
+	groq_api_key = ""
+
+	# 1. Try local project llm_config.json first as base
+	if FileAccess.file_exists(LOCAL_JSON_PATH):
+		var f := FileAccess.open(LOCAL_JSON_PATH, FileAccess.READ)
+		if f:
+			var parsed = JSON.parse_string(f.get_as_text())
+			if parsed is Dictionary:
+				gemini_api_key = str(parsed.get("gemini_api_key", "")).strip_edges()
+				groq_api_key = str(parsed.get("groq_api_key", "")).strip_edges()
+
+	# 2. Override with user://llm_config.cfg if configured via in-game UI
+	var cfg := ConfigFile.new()
+	if cfg.load(USER_CFG_PATH) == OK:
+		var u_gem := str(cfg.get_value("llm", "gemini_api_key", "")).strip_edges()
+		var u_groq := str(cfg.get_value("llm", "groq_api_key", "")).strip_edges()
+		if u_gem != "":
+			gemini_api_key = u_gem
+		if u_groq != "":
+			groq_api_key = u_groq
+
+	_refresh_active_mode_label()
+
+func save_api_keys_to_user_cfg(gem_key: String, grq_key: String) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(USER_CFG_PATH)
+	cfg.set_value("llm", "gemini_api_key", gem_key.strip_edges())
+	cfg.set_value("llm", "groq_api_key", grq_key.strip_edges())
+	cfg.save(USER_CFG_PATH)
+	reload_api_keys()
+	api_config_updated.emit()
+
+func _refresh_active_mode_label() -> void:
+	var prev := active_mode_label
+	if gemini_api_key != "":
+		active_mode_label = "LIVE GEMINI"
+	elif groq_api_key != "":
+		active_mode_label = "LIVE GROQ"
+	else:
+		active_mode_label = "OFFLINE FALLBACK"
+	if prev != active_mode_label:
+		mode_changed.emit(active_mode_label)
+
+func get_active_mode_label() -> String:
+	return active_mode_label
+
+# -------------------------------------------------------------
+# MAIN ENTRYPOINT: Issue Player Note to Single Ally or "All"
+# -------------------------------------------------------------
+func submit_player_note(target: String, note_text: String) -> void:
+	if is_busy:
+		return
+
+	var clean_note := note_text.strip_edges()
+	if clean_note == "":
+		clean_note = "Patroli dan cegat kurir kristal di jalur aman."
+
+	if target == "All":
+		for aid in ["Ally-1", "Ally-2", "Ally-3"]:
+			memory.add_short_term(aid, "Player note (All): %s" % clean_note)
+	else:
+		memory.add_short_term(target, "Player note: %s" % clean_note)
+
+	_pending_ctx = {
+		"target": target,
+		"note": clean_note,
+		"retry_count": 0,
+		"guardrail_feedback": "",
+		"provider_queue": _build_provider_queue()
+	}
+	_dispatch_next_provider()
+
+func _build_provider_queue() -> Array[String]:
+	var q: Array[String] = []
+	if gemini_api_key != "":
+		q.append("gemini")
+	if groq_api_key != "":
+		q.append("groq")
+	q.append("offline")
+	return q
+
+func _dispatch_next_provider() -> void:
+	var queue: Array = _pending_ctx.get("provider_queue", ["offline"])
+	if queue.is_empty():
+		_execute_offline_fallback()
+		return
+
+	var provider: String = str(queue.pop_front())
+	_pending_ctx["current_provider"] = provider
+
+	if provider == "offline":
+		_execute_offline_fallback()
+		return
+
+	var prompt := _build_system_and_user_prompt(
+		str(_pending_ctx["target"]),
+		str(_pending_ctx["note"]),
+		str(_pending_ctx.get("guardrail_feedback", ""))
+	)
+
+	is_busy = true
+	if provider == "gemini":
+		active_mode_label = "LIVE GEMINI"
+		mode_changed.emit(active_mode_label)
+		_send_gemini_request(prompt)
+	elif provider == "groq":
+		active_mode_label = "LIVE GROQ"
+		mode_changed.emit(active_mode_label)
+		_send_groq_request(prompt)
+
+func _send_gemini_request(prompt: String) -> void:
+	var url := "%s?key=%s" % [GEMINI_ENDPOINT, gemini_api_key]
+	var headers := ["Content-Type: application/json"]
+	var body := {
+		"contents": [{"parts": [{"text": prompt}]}],
+		"generationConfig": {
+			"temperature": 0.2,
+			"responseMimeType": "application/json"
+		}
+	}
+	var err := http_request.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
+	if err != OK:
+		is_busy = false
+		_dispatch_next_provider()
+
+func _send_groq_request(prompt: String) -> void:
+	var headers := [
+		"Content-Type: application/json",
+		"Authorization: Bearer %s" % groq_api_key
+	]
+	var body := {
+		"model": "llama-3.3-70b-versatile",
+		"temperature": 0.2,
+		"response_format": {"type": "json_object"},
+		"messages": [
+			{"role": "system", "content": "Kamu adalah Tactical Multi-Agent AI Planner untuk game Infernal Affairs. Balas HANYA dalam JSON valid."},
+			{"role": "user", "content": prompt}
+		]
+	}
+	var err := http_request.request(GROQ_ENDPOINT, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
+	if err != OK:
+		is_busy = false
+		_dispatch_next_provider()
+
+func _on_http_request_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	is_busy = false
+	var provider := str(_pending_ctx.get("current_provider", "offline"))
+
+	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
+		_dispatch_next_provider()
+		return
+
+	var raw_text := body.get_string_from_utf8()
+	var parsed = JSON.parse_string(raw_text)
+	if not (parsed is Dictionary):
+		_dispatch_next_provider()
+		return
+
+	var model_json_text := ""
+	if provider == "gemini":
+		var cands: Array = parsed.get("candidates", [])
+		if not cands.is_empty():
+			var parts: Array = cands[0].get("content", {}).get("parts", [])
+			if not parts.is_empty():
+				model_json_text = str(parts[0].get("text", ""))
+	elif provider == "groq":
+		var choices: Array = parsed.get("choices", [])
+		if not choices.is_empty():
+			model_json_text = str(choices[0].get("message", {}).get("content", ""))
+
+	var decision = _extract_json_dict(model_json_text)
+	if decision.is_empty():
+		_dispatch_next_provider()
+		return
+
+	var mode_tag := "LIVE GEMINI" if provider == "gemini" else "LIVE GROQ"
+	_process_llm_decision(decision, mode_tag)
+
+# -------------------------------------------------------------
+# DECISION EXECUTION & IN-LOOP VERIFICATION (Max 1x Retry)
+# -------------------------------------------------------------
+func _process_llm_decision(decision: Dictionary, mode_used: String) -> void:
+	var target := str(_pending_ctx.get("target", "Ally-1"))
+	var note := str(_pending_ctx.get("note", ""))
+
+	if target == "All" and decision.has("assignments") and decision["assignments"] is Array:
+		var any_ok := false
+		for item in decision["assignments"]:
+			if item is Dictionary:
+				var aid := str(item.get("agent_id", "Ally-1"))
+				var ok := _execute_single_assignment(aid, item, note, mode_used)
+				if ok:
+					any_ok = true
+		command_completed.emit("All", any_ok, mode_used)
+		return
+
+	# Single agent response
+	var single_ok := _execute_single_assignment(target, decision, note, mode_used)
+	if not single_ok and int(_pending_ctx.get("retry_count", 0)) < 1 and mode_used != "OFFLINE FALLBACK":
+		# In-Loop Verification: send guardrail error back to LLM once
+		_pending_ctx["retry_count"] = int(_pending_ctx.get("retry_count", 0)) + 1
+		_pending_ctx["provider_queue"] = _build_provider_queue()
+		_dispatch_next_provider()
+		return
+
+	command_completed.emit(target, single_ok, mode_used)
+
+func _execute_single_assignment(agent_id: String, data: Dictionary, note: String, mode_used: String) -> bool:
+	var tool_name := str(data.get("mcp_tool", "patrol_and_scout"))
+	var args: Dictionary = data.get("arguments", {}) if data.get("arguments", {}) is Dictionary else {}
+	var steps: Array = data.get("reasoning_steps", []) if data.get("reasoning_steps", []) is Array else []
+	var board_msg := str(data.get("board_message", ""))
+
+	var call_res: Dictionary = {"status": "OK"}
+	if mcp_bridge:
+		call_res = mcp_bridge.tools_call(agent_id, tool_name, args, note)
+
+	var cot_entry := {
+		"agent_id": agent_id,
+		"mode": mode_used,
+		"note": note,
+		"reasoning_steps": steps,
+		"mcp_tool": tool_name,
+		"arguments": args,
+		"status": str(call_res.get("status", "OK")),
+		"error": str(call_res.get("error", ""))
+	}
+	_push_cot_history(cot_entry)
+	reasoning_updated.emit(agent_id, cot_entry)
+
+	if str(call_res.get("status", "")) == "BLOCKED":
+		_pending_ctx["guardrail_feedback"] = str(call_res.get("error", "Tool blocked by Guardrail"))
+		return false
+
+	if message_board and board_msg != "":
+		message_board.post_message(agent_id, board_msg, AgentMessageBoard.MsgType.INFO)
+	return true
+
+# -------------------------------------------------------------
+# LAPIS 3: OFFLINE RULE-BASED FALLBACK (Graceful Degradation)
+# -------------------------------------------------------------
+func _execute_offline_fallback() -> void:
+	active_mode_label = "OFFLINE FALLBACK"
+	mode_changed.emit(active_mode_label)
+
+	var target := str(_pending_ctx.get("target", "Ally-1"))
+	var note := str(_pending_ctx.get("note", ""))
+
+	if target == "All":
+		var world := mcp_bridge.resources_read("arena://world_state") if mcp_bridge else {}
+		var w_active: bool = int(world.get("bridge_mid_hazard", {}).get("W", 0)) == 1
+		var filter := "avoid_bridge_when_warning" if w_active else "nearest"
+		var assignments := [
+			{
+				"agent_id": "Ally-1",
+				"reasoning_steps": [
+					"Step 1 (Intent): Mode Offline Orchestrator membagi peran 3 Ally.",
+					"Step 2 (Percept): bridge_mid W=%d. Ally-1 ditugaskan ke jalur barat." % (1 if w_active else 0),
+					"Step 3 (Self-Critique): Cegat kurir dengan aman tanpa menabrak target Ally lain."
+				],
+				"mcp_tool": "intercept_courier",
+				"arguments": {"target_filter": filter, "zone_name": "detour_west"},
+				"board_message": "Saya (Ally-1) menjaga & mencegat kurir di sektor barat (detour_west)."
+			},
+			{
+				"agent_id": "Ally-2",
+				"reasoning_steps": [
+					"Step 1 (Intent): Pembagian tugas ke sektor timur (Role Division).",
+					"Step 2 (Percept): Hindari bridge_mid saat W=1, jaga viaduct timur.",
+					"Step 3 (Self-Critique): Panggil intercept_courier di sektor timur."
+				],
+				"mcp_tool": "intercept_courier",
+				"arguments": {"target_filter": filter, "zone_name": "detour_east"},
+				"board_message": "Saya (Ally-2) mencegat kurir di sektor timur (detour_east)."
+			},
+			{
+				"agent_id": "Ally-3",
+				"reasoning_steps": [
+					"Step 1 (Intent): Pengamanan shard rusak & area Sanctuary selatan.",
+					"Step 2 (Percept): Cek DroppedShard atau patroli sekitar Sanguine Well.",
+					"Step 3 (Self-Critique): Siap menerima handoff shard dari Ally-1/2."
+				],
+				"mcp_tool": "collect_dropped_shards",
+				"arguments": {"zone_name": "altar_sanguine"},
+				"board_message": "Saya (Ally-3) berjaga di selatan & siap mengamankan shard rusak [HANDOFF]."
+			}
+		]
+		_process_llm_decision({"assignments": assignments}, "OFFLINE FALLBACK")
+		return
+
+	var single := _offline_parse_single_note(target, note)
+	_process_llm_decision(single, "OFFLINE FALLBACK")
+
+func _offline_parse_single_note(agent_id: String, note: String) -> Dictionary:
+	var low := note.to_lower()
+	var world := mcp_bridge.resources_read("arena://world_state") if mcp_bridge else {}
+	var w_active: bool = int(world.get("bridge_mid_hazard", {}).get("W", 0)) == 1
+
+	var tool := "intercept_courier"
+	var args: Dictionary = {"target_filter": "avoid_bridge_when_warning"}
+	var zone := "detour_west" if agent_id == "Ally-1" else ("detour_east" if agent_id == "Ally-2" else "altar_sanguine")
+	var msg := ""
+
+	if low.find("timur") != -1 or low.find("east") != -1:
+		zone = "detour_east"
+	elif low.find("barat") != -1 or low.find("west") != -1:
+		zone = "detour_west"
+	elif low.find("ignis") != -1:
+		zone = "altar_ignis"
+	elif low.find("abyssal") != -1:
+		zone = "altar_abyssal"
+	elif low.find("sanguine") != -1:
+		zone = "altar_sanguine"
+	elif low.find("guard") != -1 or low.find("gerbang") != -1:
+		zone = "guard_post"
+	elif low.find("tengah") != -1 or low.find("bridge") != -1:
+		zone = "bridge_mid"
+
+	if low.find("mundur") != -1 or low.find("retreat") != -1 or low.find("pulang") != -1:
+		tool = "retreat_to_player"
+		args = {}
+		msg = "Mundur ke posisi aman dekat Player/Sanctuary."
+	elif low.find("shard") != -1 or low.find("kristal") != -1 or low.find("pungut") != -1 or low.find("ambil") != -1:
+		tool = "collect_dropped_shards"
+		args = {"zone_name": zone}
+		msg = "Mengamankan shard rusak di sekitar %s." % zone
+	elif low.find("patroli") != -1 or low.find("jaga") != -1 or low.find("pantau") != -1:
+		tool = "patrol_and_scout"
+		args = {"zone_name": zone}
+		msg = "Berpatroli & memantau bahaya di %s." % zone
+	elif low.find("pergi") != -1 or low.find("pindah") != -1:
+		tool = "move_to_zone"
+		args = {"zone_name": zone}
+		msg = "Bergerak menuju %s." % zone
+	else:
+		tool = "intercept_courier"
+		args = {"target_filter": "avoid_bridge_when_warning", "zone_name": zone}
+		msg = "Mengejar & mencegat Minion kurir di sektor %s." % zone
+
+	var steps := [
+		"Step 1 (Intent): Parser Offline membaca instruksi: '%s'." % note,
+		"Step 2 (Percept): Status bridge_mid W=%d, target zona=%s." % [1 if w_active else 0, zone],
+		"Step 3 (Self-Critique): Memilih tool %s dengan aturan aman anti-OP." % tool
+	]
+	return {
+		"reasoning_steps": steps,
+		"mcp_tool": tool,
+		"arguments": args,
+		"board_message": msg
+	}
+
+# -------------------------------------------------------------
+# PROMPT BUILDER & JSON HELPER
+# -------------------------------------------------------------
+func _build_system_and_user_prompt(target: String, note: String, guardrail_err: String) -> String:
+	var world := mcp_bridge.resources_read("arena://world_state") if mcp_bridge else {}
+	var board := mcp_bridge.resources_read("arena://message_board") if mcp_bridge else {}
+	var ledger := mcp_bridge.resources_read("arena://task_ledger") if mcp_bridge else {}
+	var tools := mcp_bridge.tools_list() if mcp_bridge else []
+
+	var mem_ctx := ""
+	if target == "All":
+		mem_ctx = memory.build_prompt_context("Ally-1", note)
+	else:
+		mem_ctx = memory.build_prompt_context(target, note)
+
+	var retry_note := ""
+	if guardrail_err != "":
+		retry_note = "\n[PERINGATAN KOREKSI GUARDRAIL SEBELUMNYA]: %s. Perbaiki pilihan tool/argumen!\n" % guardrail_err
+
+	var schema_hint := ""
+	if target == "All":
+		schema_hint = """Format JSON WAJIB untuk target 'All' (Orchestrator membagi 3 peran berbeda untuk Ally-1, Ally-2, Ally-3):
+{
+  "assignments": [
+    {
+      "agent_id": "Ally-1",
+      "reasoning_steps": ["Step 1 (Intent): ...", "Step 2 (Percept): ...", "Step 3 (Self-Critique): ..."],
+      "mcp_tool": "intercept_courier|move_to_zone|patrol_and_scout|collect_dropped_shards|retreat_to_player",
+      "arguments": {"zone_name": "...", "target_filter": "avoid_bridge_when_warning"},
+      "board_message": "..."
+    }
+  ]
+}"""
+	else:
+		schema_hint = """Format JSON WAJIB untuk target '%s':
+{
+  "reasoning_steps": ["Step 1 (Intent): ...", "Step 2 (Percept): ...", "Step 3 (Self-Critique): ..."],
+  "mcp_tool": "intercept_courier|move_to_zone|patrol_and_scout|collect_dropped_shards|retreat_to_player",
+  "arguments": {"zone_name": "...", "target_filter": "avoid_bridge_when_warning"},
+  "board_message": "..."
+}""" % target
+
+	return """Kamu adalah Tactical AI Agent di game Infernal Affairs.
+CATATAN PLAYER UNTUK %s: "%s"
+%s
+%s
+
+MCP RESOURCE arena://world_state:
+%s
+
+MCP RESOURCE arena://message_board:
+%s
+
+MCP RESOURCE arena://task_ledger:
+%s
+
+MCP TOOLS YANG SAH (DILARANG menyerang Guard/Demon):
+%s
+
+%s""" % [
+		target,
+		note,
+		retry_note,
+		mem_ctx,
+		JSON.stringify(world),
+		JSON.stringify(board),
+		JSON.stringify(ledger),
+		JSON.stringify(tools),
+		schema_hint
+	]
+
+func _extract_json_dict(raw: String) -> Dictionary:
+	var txt := raw.strip_edges()
+	if txt.begins_with("```"):
+		var first_nl := txt.find("\n")
+		if first_nl != -1:
+			txt = txt.substr(first_nl + 1)
+		if txt.ends_with("```"):
+			txt = txt.substr(0, txt.length() - 3).strip_edges()
+
+	var parsed = JSON.parse_string(txt)
+	if parsed is Dictionary:
+		return parsed
+	return {}
+
+func _push_cot_history(entry: Dictionary) -> void:
+	cot_history.append(entry)
+	if cot_history.size() > MAX_COT_HISTORY:
+		cot_history.pop_front()

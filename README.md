@@ -6,7 +6,7 @@
 > - **(2507609) Haddi Fauzan Nurrosid**  
 > - **(2508734) Farell Arrefa Zafhir**  
 >  
-> **Tahap 4 (Expanded):** *Logic & Knowledge Representation (Modul 07), Automated Planning STRIPS (Modul 08), & Decisions Under Uncertainty MDP (Modul 09)*  
+> **Tahap 5 (Expanded):** *LLM-Powered Multi-Agent System — Modul 10 (LLM Agent, CoT, Memory, MCP & Guardrails) & Modul 11 (MAS Message Board, Task Ledger & Role Division)*  
 > **Engine:** Godot Engine 4.3+ / 4.7+ (GDScript)
 
 ---
@@ -22,6 +22,7 @@
 5. **Tahap 4 - Modul 07 (Knowledge-Based Logic & Inference Engine):** Mengacu pada `07_Logic & Representasi Pengetahuan.pdf`. Penalaran logis dengan observasi parsial (*Partial Observability*). Status segel gerbang (*Gate Seal*) disembunyikan (*Hidden [?]*) dan diungkap melalui pencapaian level (*Level 2 Trigger*), monolog kebangkitan penjaga (*Guard Awakening Event*), dan deduksi *Forward Chaining* berbasis Horn Clauses saat pemain menyabotase minion pembawa elemen.
 6. **Tahap 4 - Modul 08 (Automated Planning - STRIPS/PDDL):** Mengacu pada `08_Automated Planning.pdf`. Minion bertransformasi menjadi *Autonomous Planning Agents* yang merancang sekuens aksi otonom: `MOVE(Altar) -> HARVEST(Shard) -> MOVE(Dest) -> DELIVER(Dest)` secara berkala dari 3 Altar Wilderness menuju Guard dan Boss, mengalirkan penguatan pasif berjenjang (Tier 0 s.d Tier 2).
 7. **Tahap 4 - Modul 09 (Decisions Under Uncertainty & MDP):** Mengacu pada `09_Decision under uncertainity.pdf`. Lingkungan stokastik pada rute penyeberangan sungai lahar (*Hazard Shortcut*). Agen minion dipandu kebijakan optimal $\pi^*(s)$ berbasis *Maximum Expected Utility (MEU)* dan *Bellman Equation*, dengan pembaruan keyakinan dinamis via *Bayesian Updating* ($P(\text{Hazard}\mid W) = 0.50$) saat menerima observasi asap magma ($W=1$) yang memicu *Policy Shift* otomatis dari jalan pintas ke jalan raya benteng yang aman.
+8. **Tahap 5 - Modul 10 & 11 (LLM-Powered Multi-Agent System):** Mengacu pada `10_LLM sebagai Agent.pdf` & `11_AI_MultiAgent.pdf`. Player didampingi **3 Ally Agents (`Ally-1..3`)** yang diperintah via catatan bahasa alami (**`[T]` Command HUD** dengan *Auto-Pause*, *Briefing Awal*, & *15s Cooldown*). Sistem memadukan **Chain-of-Thought + Self-Critique**, **4-Tier Memory + Mini-RAG**, **MCP (`MCPGameBridge.gd`) + Guardrails**, **Failover 3-Lapis (`Gemini → Groq → Offline Fallback`)**, serta **Message Board + Task Ledger (`[N]` MAS Debug HUD)**. Saat Guard dikalahkan, Ally Squad menyampaikan dialog perpisahan lalu terbang membubarkan diri.
 
 ---
 

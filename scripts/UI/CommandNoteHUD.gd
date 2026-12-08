@@ -1,0 +1,390 @@
+class_name CommandNoteHUD
+extends PanelContainer
+
+## CommandNoteHUD.gd
+## Tactical Natural-Language Command UI for Tahap 5 (Modul 10 & 11).
+## Supports:
+##   - Briefing Awal (before/at spawn, no cooldown, auto-pause)
+##   - Live Re-Command (Ally-1 / Ally-2 / Ally-3 / All, 15s cooldown per agent, auto-pause)
+##   - 3 Quick Demo Presets
+##   - Live 30s Respawn & 15s Command Cooldown indicators
+##   - [API Key] Settings panel (saves to user://llm_config.cfg)
+
+signal command_submitted(target: String, note: String)
+signal briefing_completed()
+signal pause_state_requested(should_pause: bool)
+
+const COMMAND_COOLDOWN_SEC: float = 15.0
+
+var llm_controller: LLMAgentController = null
+var allies_ref: Array = []
+
+var is_initial_briefing: bool = false
+var selected_target: String = "All"
+var agent_cooldowns: Dictionary = {
+	"Ally-1": 0.0,
+	"Ally-2": 0.0,
+	"Ally-3": 0.0
+}
+
+# --- UI Nodes ---
+var title_label: Label
+var mode_badge: Label
+var btn_api_settings: Button
+var api_settings_box: VBoxContainer
+var gemini_input: LineEdit
+var groq_input: LineEdit
+
+var ally_status_labels: Dictionary = {}
+var target_buttons: Dictionary = {}
+var note_input: TextEdit
+var cooldown_label: Label
+var btn_send: Button
+var btn_close_or_skip: Button
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	custom_minimum_size = Vector2(540, 400)
+	_setup_panel_style()
+	_build_ui()
+
+func initialize(controller: LLMAgentController, allies: Array) -> void:
+	llm_controller = controller
+	allies_ref = allies
+	if llm_controller:
+		if not llm_controller.mode_changed.is_connected(_on_llm_mode_changed):
+			llm_controller.mode_changed.connect(_on_llm_mode_changed)
+		if not llm_controller.command_completed.is_connected(_on_llm_command_completed):
+			llm_controller.command_completed.connect(_on_llm_command_completed)
+		_on_llm_mode_changed(llm_controller.get_active_mode_label())
+
+func open_initial_briefing() -> void:
+	is_initial_briefing = true
+	selected_target = "All"
+	_refresh_target_buttons()
+	title_label.text = "✦ BRIEFING AWAL ALLY SQUAD (TAHAP 5) ✦"
+	btn_send.text = "Kirim Perintah & Mulai"
+	btn_close_or_skip.text = "Lewati (Default)"
+	note_input.text = "Amankan jalur barat & timur, hindari jembatan tengah saat bahaya, dan amankan shard."
+	visible = true
+	pause_state_requested.emit(true)
+	note_input.grab_focus()
+
+func open_live_command() -> void:
+	is_initial_briefing = false
+	_refresh_target_buttons()
+	title_label.text = "✦ LIVE RE-COMMAND (CATATAN TAKTIS ALLY) ✦"
+	btn_send.text = "Kirim Catatan ke LLM"
+	btn_close_or_skip.text = "Tutup [ESC]"
+	visible = true
+	pause_state_requested.emit(true)
+	note_input.grab_focus()
+
+func close_panel() -> void:
+	visible = false
+	api_settings_box.visible = false
+	if is_initial_briefing:
+		is_initial_briefing = false
+		briefing_completed.emit()
+	pause_state_requested.emit(false)
+
+func is_typing_note() -> bool:
+	if not visible:
+		return false
+	return note_input.has_focus() or gemini_input.has_focus() or groq_input.has_focus()
+
+func _process(delta: float) -> void:
+	# Command cooldowns tick only when game is unpaused
+	if not get_tree().paused:
+		for aid in agent_cooldowns.keys():
+			if agent_cooldowns[aid] > 0.0:
+				agent_cooldowns[aid] = maxf(0.0, agent_cooldowns[aid] - delta)
+
+	if visible:
+		_refresh_ally_status_strip()
+		_refresh_cooldown_and_send_btn()
+
+func _setup_panel_style() -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.07, 0.09, 0.14, 0.96)
+	sb.border_width_left = 2
+	sb.border_width_top = 2
+	sb.border_width_right = 2
+	sb.border_width_bottom = 2
+	sb.border_color = Color(0.25, 0.80, 1.0, 0.85)
+	sb.corner_radius_top_left = 10
+	sb.corner_radius_top_right = 10
+	sb.corner_radius_bottom_left = 10
+	sb.corner_radius_bottom_right = 10
+	sb.content_margin_left = 14
+	sb.content_margin_top = 12
+	sb.content_margin_right = 14
+	sb.content_margin_bottom = 12
+	add_theme_stylebox_override("panel", sb)
+
+func _build_ui() -> void:
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	add_child(vbox)
+
+	# --- Header ---
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 6)
+	vbox.add_child(header)
+
+	title_label = Label.new()
+	title_label.text = "✦ LIVE RE-COMMAND (CATATAN TAKTIS ALLY) ✦"
+	title_label.add_theme_color_override("font_color", Color(0.35, 0.90, 1.0))
+	title_label.add_theme_font_size_override("font_size", 13)
+	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(title_label)
+
+	mode_badge = Label.new()
+	mode_badge.text = "OFFLINE FALLBACK"
+	mode_badge.add_theme_font_size_override("font_size", 10)
+	mode_badge.add_theme_color_override("font_color", Color(1.0, 0.75, 0.25))
+	header.add_child(mode_badge)
+
+	btn_api_settings = Button.new()
+	btn_api_settings.text = "⚙ API Key"
+	btn_api_settings.pressed.connect(func(): api_settings_box.visible = not api_settings_box.visible)
+	header.add_child(btn_api_settings)
+
+	# --- Collapsible API Key Settings ---
+	api_settings_box = VBoxContainer.new()
+	api_settings_box.visible = false
+	api_settings_box.add_theme_constant_override("separation", 4)
+	vbox.add_child(api_settings_box)
+
+	var api_hint := Label.new()
+	api_hint.text = "Opsional: Isi API Key (tersimpan lokal di user://llm_config.cfg). Kosong = Offline Fallback."
+	api_hint.add_theme_font_size_override("font_size", 10)
+	api_hint.add_theme_color_override("font_color", Color(0.75, 0.80, 0.88))
+	api_settings_box.add_child(api_hint)
+
+	var gem_row := HBoxContainer.new()
+	api_settings_box.add_child(gem_row)
+	var gem_lbl := Label.new()
+	gem_lbl.text = "Gemini Key:"
+	gem_lbl.custom_minimum_size = Vector2(82, 0)
+	gem_lbl.add_theme_font_size_override("font_size", 11)
+	gem_row.add_child(gem_lbl)
+	gemini_input = LineEdit.new()
+	gemini_input.secret = true
+	gemini_input.placeholder_text = "AIza... (Primary)"
+	gemini_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gem_row.add_child(gemini_input)
+
+	var groq_row := HBoxContainer.new()
+	api_settings_box.add_child(groq_row)
+	var groq_lbl := Label.new()
+	groq_lbl.text = "Groq Key:"
+	groq_lbl.custom_minimum_size = Vector2(82, 0)
+	groq_lbl.add_theme_font_size_override("font_size", 11)
+	groq_row.add_child(groq_lbl)
+	groq_input = LineEdit.new()
+	groq_input.secret = true
+	groq_input.placeholder_text = "gsk_... (Failover)"
+	groq_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	groq_row.add_child(groq_input)
+
+	var btn_save_api := Button.new()
+	btn_save_api.text = "Simpan API Key"
+	btn_save_api.pressed.connect(_on_save_api_pressed)
+	api_settings_box.add_child(btn_save_api)
+
+	# --- Ally Status Strip (HP & 30s Respawn Timer) ---
+	var status_panel := PanelContainer.new()
+	var sp_style := StyleBoxFlat.new()
+	sp_style.bg_color = Color(0.11, 0.14, 0.21, 0.9)
+	sp_style.corner_radius_top_left = 6
+	sp_style.corner_radius_top_right = 6
+	sp_style.corner_radius_bottom_left = 6
+	sp_style.corner_radius_bottom_right = 6
+	sp_style.content_margin_left = 8
+	sp_style.content_margin_top = 6
+	sp_style.content_margin_right = 8
+	sp_style.content_margin_bottom = 6
+	status_panel.add_theme_stylebox_override("panel", sp_style)
+	vbox.add_child(status_panel)
+
+	var status_hbox := HBoxContainer.new()
+	status_hbox.add_theme_constant_override("separation", 10)
+	status_panel.add_child(status_hbox)
+
+	for aid in ["Ally-1", "Ally-2", "Ally-3"]:
+		var lbl := Label.new()
+		lbl.text = "%s: 100 HP" % aid
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 10)
+		lbl.add_theme_color_override("font_color", Color(0.7, 0.95, 1.0))
+		status_hbox.add_child(lbl)
+		ally_status_labels[aid] = lbl
+
+	# --- Target Selector ---
+	var target_row := HBoxContainer.new()
+	target_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(target_row)
+
+	var t_lbl := Label.new()
+	t_lbl.text = "Target:"
+	t_lbl.add_theme_font_size_override("font_size", 11)
+	target_row.add_child(t_lbl)
+
+	for t_name in ["All", "Ally-1", "Ally-2", "Ally-3"]:
+		var b := Button.new()
+		b.text = t_name
+		b.toggle_mode = true
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func(): _select_target(t_name))
+		target_row.add_child(b)
+		target_buttons[t_name] = b
+
+	# --- 3 Quick Demo Presets ---
+	var preset_row := HBoxContainer.new()
+	preset_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(preset_row)
+
+	var p_lbl := Label.new()
+	p_lbl.text = "Preset:"
+	p_lbl.add_theme_font_size_override("font_size", 10)
+	p_lbl.add_theme_color_override("font_color", Color(0.8, 0.85, 0.9))
+	preset_row.add_child(p_lbl)
+
+	var presets := [
+		{"label": "1. Bagi 3 Sektor (All)", "target": "All", "text": "Amankan jalur barat & timur, hindari jembatan tengah saat bahaya, dan amankan shard."},
+		{"label": "2. Cegat Timur Aman", "target": "Ally-2", "text": "Cegat kurir pembawa kristal di jalur timur, kalau jembatan erupsi mundur dulu."},
+		{"label": "3. Jaga Shard Selatan", "target": "Ally-3", "text": "Patroli di sekitar Sanguine Well dan amankan shard rusak yang jatuh."}
+	]
+	for p in presets:
+		var pb := Button.new()
+		pb.text = p["label"]
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.add_theme_font_size_override("font_size", 10)
+		pb.pressed.connect(func():
+			_select_target(p["target"])
+			note_input.text = p["text"]
+		)
+		preset_row.add_child(pb)
+
+	# --- Natural Language Input ---
+	note_input = TextEdit.new()
+	note_input.custom_minimum_size = Vector2(510, 74)
+	note_input.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	note_input.placeholder_text = "Tulis catatan bahasa alami untuk Ally (misal: 'Cegat kurir di jalur timur, hindari jembatan tengah saat bahaya')..."
+	vbox.add_child(note_input)
+
+	# --- Cooldown & Action Buttons ---
+	cooldown_label = Label.new()
+	cooldown_label.text = "Siap menerima perintah (Cooldown: 15s per agen saat live)."
+	cooldown_label.add_theme_font_size_override("font_size", 10)
+	cooldown_label.add_theme_color_override("font_color", Color(0.4, 1.0, 0.65))
+	vbox.add_child(cooldown_label)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(btn_row)
+
+	btn_send = Button.new()
+	btn_send.text = "Kirim Catatan ke LLM"
+	btn_send.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_send.pressed.connect(_on_send_pressed)
+	btn_row.add_child(btn_send)
+
+	btn_close_or_skip = Button.new()
+	btn_close_or_skip.text = "Tutup [ESC]"
+	btn_close_or_skip.pressed.connect(close_panel)
+	btn_row.add_child(btn_close_or_skip)
+
+func _select_target(t_name: String) -> void:
+	selected_target = t_name
+	_refresh_target_buttons()
+
+func _refresh_target_buttons() -> void:
+	for k in target_buttons.keys():
+		var b: Button = target_buttons[k]
+		b.button_pressed = (k == selected_target)
+
+func _refresh_ally_status_strip() -> void:
+	for a in allies_ref:
+		if not is_instance_valid(a) or not (a is AllyAgent):
+			continue
+		var lbl: Label = ally_status_labels.get(a.agent_id)
+		if lbl == null:
+			continue
+		if a.is_recovering:
+			lbl.text = "%s: RECOVERING %ds" % [a.agent_id, ceili(maxf(0.0, a.respawn_timer))]
+			lbl.add_theme_color_override("font_color", Color(1.0, 0.45, 0.35))
+		else:
+			var cd: float = float(agent_cooldowns.get(a.agent_id, 0.0))
+			var cd_txt := " | CD:%ds" % ceili(cd) if cd > 0.0 else ""
+			lbl.text = "%s: %d HP (%s)%s" % [a.agent_id, a.current_hp, a.current_action.substr(0, 8), cd_txt]
+			lbl.add_theme_color_override("font_color", Color(0.55, 0.95, 1.0))
+
+func _refresh_cooldown_and_send_btn() -> void:
+	if llm_controller and llm_controller.is_busy:
+		btn_send.disabled = true
+		cooldown_label.text = "⏳ Menghubungi LLM Agent..."
+		cooldown_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3))
+		return
+
+	if is_initial_briefing:
+		btn_send.disabled = false
+		cooldown_label.text = "Briefing Awal: Tidak ada cooldown. Game otomatis berjalan setelah dikirim."
+		cooldown_label.add_theme_color_override("font_color", Color(0.4, 1.0, 0.65))
+		return
+
+	var rem_cd := _get_target_cooldown(selected_target)
+	if rem_cd > 0.0:
+		btn_send.disabled = true
+		cooldown_label.text = "⏳ Cooldown %s: %d detik tersisa (MAS & Memory berjalan otomatis)." % [selected_target, ceili(rem_cd)]
+		cooldown_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.25))
+	else:
+		btn_send.disabled = false
+		cooldown_label.text = "✓ %s siap menerima catatan baru (Auto-resume setelah dikirim)." % selected_target
+		cooldown_label.add_theme_color_override("font_color", Color(0.4, 1.0, 0.65))
+
+func _get_target_cooldown(target: String) -> float:
+	if target == "All":
+		var max_cd := 0.0
+		for aid in agent_cooldowns.keys():
+			max_cd = maxf(max_cd, float(agent_cooldowns[aid]))
+		return max_cd
+	return float(agent_cooldowns.get(target, 0.0))
+
+func _on_send_pressed() -> void:
+	var txt := note_input.text.strip_edges()
+	if txt == "":
+		txt = "Patroli dan cegat kurir di jalur aman."
+
+	if not is_initial_briefing:
+		if selected_target == "All":
+			for aid in agent_cooldowns.keys():
+				agent_cooldowns[aid] = COMMAND_COOLDOWN_SEC
+		else:
+			agent_cooldowns[selected_target] = COMMAND_COOLDOWN_SEC
+
+	command_submitted.emit(selected_target, txt)
+	if llm_controller:
+		llm_controller.submit_player_note(selected_target, txt)
+
+	close_panel()
+
+func _on_save_api_pressed() -> void:
+	if llm_controller:
+		llm_controller.save_api_keys_to_user_cfg(gemini_input.text, groq_input.text)
+	api_settings_box.visible = false
+
+func _on_llm_mode_changed(mode_label_str: String) -> void:
+	if not mode_badge:
+		return
+	mode_badge.text = mode_label_str
+	if mode_label_str == "LIVE GEMINI":
+		mode_badge.add_theme_color_override("font_color", Color(0.35, 1.0, 0.55))
+	elif mode_label_str == "LIVE GROQ":
+		mode_badge.add_theme_color_override("font_color", Color(0.35, 0.90, 1.0))
+	else:
+		mode_badge.add_theme_color_override("font_color", Color(1.0, 0.72, 0.25))
+
+func _on_llm_command_completed(_target: String, _success: bool, _mode_used: String) -> void:
+	_refresh_ally_status_strip()
