@@ -9,6 +9,7 @@ extends Node
 ##   - Supports Single Agent ("Ally-1/2/3") & 1x Orchestrator ("All")
 
 signal mode_changed(mode_label: String)
+signal connection_status_updated(mode_label: String, status_state: String, detail_text: String)
 signal reasoning_updated(agent_id: String, cot_entry: Dictionary)
 signal command_completed(target: String, success: bool, mode_used: String)
 signal api_config_updated()
@@ -17,8 +18,11 @@ const USER_CFG_PATH: String = "user://llm_config.cfg"
 const LOCAL_JSON_PATH: String = "res://llm_config.json"
 
 const GEMINI_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+const GEMINI_MODELS_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1beta/models"
 const GROQ_ENDPOINT: String = "https://api.groq.com/openai/v1/chat/completions"
+const GROQ_MODELS_ENDPOINT: String = "https://api.groq.com/openai/v1/models"
 const HTTP_TIMEOUT_SEC: float = 12.0
+const PING_TIMEOUT_SEC: float = 6.0
 
 var memory: AgentMemory = AgentMemory.new()
 var mcp_bridge: MCPGameBridge = null
@@ -27,10 +31,18 @@ var message_board: AgentMessageBoard = null
 var gemini_api_key: String = ""
 var groq_api_key: String = ""
 var active_mode_label: String = "OFFLINE FALLBACK"
+var connection_state: String = "OFFLINE_NO_KEY"  # CONNECTED | CHECKING | OFFLINE_NO_KEY | DISCONNECTED
+var connection_detail: String = "API Key belum diisi — memakai Mode Offline Fallback."
+var last_error_reason: String = ""
 
 var http_request: HTTPRequest = null
+var ping_request: HTTPRequest = null
 var is_busy: bool = false
+var is_testing_connection: bool = false
 var _pending_ctx: Dictionary = {}
+var _ping_queue: Array[String] = []
+var _current_ping_provider: String = ""
+var _ping_errors: Array[String] = []
 
 # History for MASDebugHUD
 const MAX_COT_HISTORY: int = 20
@@ -44,14 +56,22 @@ func _ready() -> void:
 	http_request.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(http_request)
 	http_request.request_completed.connect(_on_http_request_completed)
-	reload_api_keys()
+
+	ping_request = HTTPRequest.new()
+	ping_request.name = "LLMPingRequest"
+	ping_request.timeout = PING_TIMEOUT_SEC
+	ping_request.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(ping_request)
+	ping_request.request_completed.connect(_on_ping_request_completed)
+
+	reload_api_keys(false)
 
 func initialize(bridge: MCPGameBridge, board: AgentMessageBoard) -> void:
 	mcp_bridge = bridge
 	message_board = board
-	reload_api_keys()
+	reload_api_keys(true)
 
-func reload_api_keys() -> void:
+func reload_api_keys(auto_test: bool = true) -> void:
 	gemini_api_key = ""
 	groq_api_key = ""
 
@@ -75,6 +95,91 @@ func reload_api_keys() -> void:
 			groq_api_key = u_groq
 
 	_refresh_active_mode_label()
+	if gemini_api_key == "" and groq_api_key == "":
+		_set_connection_status("OFFLINE FALLBACK", "OFFLINE_NO_KEY", "API Key Gemini & Groq belum diisi — memakai Offline Fallback.")
+	elif auto_test:
+		test_api_connection()
+
+func _set_connection_status(mode_lbl: String, state: String, detail: String) -> void:
+	var mode_changed_flag := (active_mode_label != mode_lbl)
+	active_mode_label = mode_lbl
+	connection_state = state
+	connection_detail = detail
+	if mode_changed_flag:
+		mode_changed.emit(active_mode_label)
+	connection_status_updated.emit(active_mode_label, connection_state, connection_detail)
+
+func test_api_connection() -> void:
+	if not is_instance_valid(ping_request):
+		return
+	if gemini_api_key == "" and groq_api_key == "":
+		_set_connection_status("OFFLINE FALLBACK", "OFFLINE_NO_KEY", "API Key belum diisi — sistem berjalan dengan Offline Fallback.")
+		return
+
+	if is_testing_connection:
+		ping_request.cancel_request()
+
+	_ping_queue.clear()
+	_ping_errors.clear()
+	if gemini_api_key != "":
+		_ping_queue.append("gemini")
+	if groq_api_key != "":
+		_ping_queue.append("groq")
+
+	is_testing_connection = true
+	_set_connection_status(active_mode_label, "CHECKING", "Mengecek koneksi ke server API LLM...")
+	_dispatch_next_ping()
+
+func _dispatch_next_ping() -> void:
+	if _ping_queue.is_empty():
+		is_testing_connection = false
+		var err_summary := "; ".join(_ping_errors) if not _ping_errors.is_empty() else "Tidak dapat menjangkau server"
+		last_error_reason = err_summary
+		_set_connection_status(
+			"OFFLINE FALLBACK",
+			"DISCONNECTED",
+			"Tidak tersambung (%s) — dialihkan ke Offline Fallback." % err_summary
+		)
+		return
+
+	_current_ping_provider = str(_ping_queue.pop_front())
+	var err := OK
+	if _current_ping_provider == "gemini":
+		var url := "%s?key=%s" % [GEMINI_MODELS_ENDPOINT, gemini_api_key]
+		err = ping_request.request(url, [], HTTPClient.METHOD_GET)
+	elif _current_ping_provider == "groq":
+		var headers := ["Authorization: Bearer %s" % groq_api_key]
+		err = ping_request.request(GROQ_MODELS_ENDPOINT, headers, HTTPClient.METHOD_GET)
+
+	if err != OK:
+		_ping_errors.append("%s: gagal kirim HTTP (%d)" % [_current_ping_provider.capitalize(), err])
+		_dispatch_next_ping()
+
+func _on_ping_request_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300:
+		is_testing_connection = false
+		last_error_reason = ""
+		if _current_ping_provider == "gemini":
+			_set_connection_status("LIVE GEMINI", "CONNECTED", "Terhubung ke Gemini API (gemini-2.5-flash) — Siap digunakan.")
+		else:
+			var note_extra := " (%s)" % "; ".join(_ping_errors) if not _ping_errors.is_empty() else ""
+			_set_connection_status("LIVE GROQ", "CONNECTED", "Terhubung via Groq API%s — Siap digunakan." % note_extra)
+		return
+
+	var reason := _describe_http_failure(result, response_code)
+	_ping_errors.append("%s: %s" % [_current_ping_provider.capitalize(), reason])
+	_dispatch_next_ping()
+
+func _describe_http_failure(result: int, response_code: int) -> String:
+	if result != HTTPRequest.RESULT_SUCCESS:
+		if result == HTTPRequest.RESULT_TIMEOUT:
+			return "Timeout (tidak ada respons)"
+		return "Tidak ada internet / gagal koneksi"
+	if response_code == 400 or response_code == 401 or response_code == 403:
+		return "API Key tidak valid / ditolak (HTTP %d)" % response_code
+	if response_code == 429:
+		return "Kuota / Rate limit habis (HTTP 429)"
+	return "Error HTTP %d" % response_code
 
 func save_api_keys_to_user_cfg(gem_key: String, grq_key: String) -> void:
 	var cfg := ConfigFile.new()
@@ -176,6 +281,7 @@ func _send_gemini_request(prompt: String) -> void:
 	var err := http_request.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
 	if err != OK:
 		is_busy = false
+		last_error_reason = "Gemini: gagal kirim request (%d)" % err
 		_dispatch_next_provider()
 
 func _send_groq_request(prompt: String) -> void:
@@ -195,6 +301,7 @@ func _send_groq_request(prompt: String) -> void:
 	var err := http_request.request(GROQ_ENDPOINT, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
 	if err != OK:
 		is_busy = false
+		last_error_reason = "Groq: gagal kirim request (%d)" % err
 		_dispatch_next_provider()
 
 func _on_http_request_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
@@ -202,12 +309,14 @@ func _on_http_request_completed(result: int, response_code: int, _headers: Packe
 	var provider := str(_pending_ctx.get("current_provider", "offline"))
 
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
+		last_error_reason = "%s: %s" % [provider.capitalize(), _describe_http_failure(result, response_code)]
 		_dispatch_next_provider()
 		return
 
 	var raw_text := body.get_string_from_utf8()
 	var parsed = JSON.parse_string(raw_text)
 	if not (parsed is Dictionary):
+		last_error_reason = "%s: respons JSON tidak valid" % provider.capitalize()
 		_dispatch_next_provider()
 		return
 
@@ -225,10 +334,16 @@ func _on_http_request_completed(result: int, response_code: int, _headers: Packe
 
 	var decision = _extract_json_dict(model_json_text)
 	if decision.is_empty():
+		last_error_reason = "%s: format JSON keputusan kosong" % provider.capitalize()
 		_dispatch_next_provider()
 		return
 
+	last_error_reason = ""
 	var mode_tag := "LIVE GEMINI" if provider == "gemini" else "LIVE GROQ"
+	if provider == "gemini":
+		_set_connection_status("LIVE GEMINI", "CONNECTED", "Terhubung ke Gemini API — respons berhasil.")
+	else:
+		_set_connection_status("LIVE GROQ", "CONNECTED", "Terhubung via Groq API Failover — respons berhasil.")
 	_process_llm_decision(decision, mode_tag)
 
 # -------------------------------------------------------------
@@ -295,8 +410,11 @@ func _execute_single_assignment(agent_id: String, data: Dictionary, note: String
 # LAPIS 3: OFFLINE RULE-BASED FALLBACK (Graceful Degradation)
 # -------------------------------------------------------------
 func _execute_offline_fallback() -> void:
-	active_mode_label = "OFFLINE FALLBACK"
-	mode_changed.emit(active_mode_label)
+	if gemini_api_key == "" and groq_api_key == "":
+		_set_connection_status("OFFLINE FALLBACK", "OFFLINE_NO_KEY", "API Key kosong — perintah diproses via Offline Fallback.")
+	else:
+		var reason_txt := last_error_reason if last_error_reason != "" else "Gagal terhubung ke server API"
+		_set_connection_status("OFFLINE FALLBACK", "DISCONNECTED", "Tidak tersambung (%s) — dialihkan ke Offline Fallback." % reason_txt)
 
 	var target := str(_pending_ctx.get("target", "Ally-1"))
 	var note := str(_pending_ctx.get("note", ""))

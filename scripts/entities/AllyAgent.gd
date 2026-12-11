@@ -55,6 +55,8 @@ var dropped_shards_ref: Array = []
 var active_note: String = "Menunggu perintah Player."
 var current_action: String = "idle"
 var current_target_zone: String = "sanctuary"
+var explicit_zone_assigned: bool = false
+var has_reached_assigned_zone: bool = false
 var avoid_bridge_when_warning: bool = true
 var claimed_target_id: String = ""
 var current_target_minion: Node2D = null
@@ -179,8 +181,14 @@ func apply_mcp_command(action_name: String, args: Dictionary, note_text: String 
 		active_note = note_text
 
 	current_action = action_name
-	if args.has("zone_name"):
-		current_target_zone = str(args.get("zone_name", current_target_zone))
+	var zone_arg := str(args.get("zone_name", "")).strip_edges()
+	if zone_arg != "" and ZONE_COORDS.has(zone_arg):
+		current_target_zone = zone_arg
+		explicit_zone_assigned = true
+		has_reached_assigned_zone = false
+	else:
+		explicit_zone_assigned = false
+		has_reached_assigned_zone = true
 	if args.has("target_filter"):
 		var tf := str(args.get("target_filter", ""))
 		avoid_bridge_when_warning = (tf.find("avoid_bridge") != -1 or tf.find("safe") != -1)
@@ -283,6 +291,15 @@ func _resolve_action_destination() -> Vector2i:
 
 	# Priority 3: Intercept Minion courier
 	if current_action == "intercept_courier":
+		# Step 1: Go to the instructed sector/zone FIRST before hunting couriers
+		if explicit_zone_assigned and not has_reached_assigned_zone:
+			var z_pos := _get_zone_pos(current_target_zone)
+			var dist_to_z: int = absi(grid_pos.x - z_pos.x) + absi(grid_pos.y - z_pos.y)
+			if dist_to_z <= 4:
+				has_reached_assigned_zone = true
+			else:
+				return z_pos
+
 		# Check if a handoff shard appeared very close (<= 4 tiles)
 		var near_shard := _find_best_dropped_shard(4)
 		if near_shard != null:
@@ -360,9 +377,15 @@ func _find_best_minion_to_intercept() -> Node2D:
 			continue
 
 		var dist: float = float(abs(grid_pos.x - m.grid_pos.x) + abs(grid_pos.y - m.grid_pos.y))
+		# Prioritize couriers near the explicitly instructed zone so Ally guards that sector
+		var zone_penalty: float = 0.0
+		if explicit_zone_assigned:
+			var z_pos := _get_zone_pos(current_target_zone)
+			var dist_to_zone: float = float(abs(m.grid_pos.x - z_pos.x) + abs(m.grid_pos.y - z_pos.y))
+			zone_penalty = dist_to_zone * 1.5
 		# Prefer minions actually carrying a shard
 		var carrying_bonus: float = -15.0 if ("carried_element" in m and m.carried_element != "") else 0.0
-		var score: float = dist + carrying_bonus
+		var score: float = dist + zone_penalty + carrying_bonus
 		if score < best_score:
 			best_score = score
 			best_m = m

@@ -31,6 +31,9 @@ var agent_cooldowns: Dictionary = {
 var title_label: Label
 var mode_icon_rect: TextureRect
 var mode_badge: Label
+var conn_banner_panel: PanelContainer
+var conn_banner_label: Label
+var btn_test_conn: Button
 var btn_api_settings: Button
 var api_settings_box: VBoxContainer
 var gemini_input: LineEdit
@@ -55,9 +58,15 @@ func initialize(controller: LLMAgentController, allies: Array) -> void:
 	if llm_controller:
 		if not llm_controller.mode_changed.is_connected(_on_llm_mode_changed):
 			llm_controller.mode_changed.connect(_on_llm_mode_changed)
+		if not llm_controller.connection_status_updated.is_connected(_on_connection_status_updated):
+			llm_controller.connection_status_updated.connect(_on_connection_status_updated)
 		if not llm_controller.command_completed.is_connected(_on_llm_command_completed):
 			llm_controller.command_completed.connect(_on_llm_command_completed)
-		_on_llm_mode_changed(llm_controller.get_active_mode_label())
+		_on_connection_status_updated(
+			llm_controller.get_active_mode_label(),
+			llm_controller.connection_state,
+			llm_controller.connection_detail
+		)
 
 func open_initial_briefing() -> void:
 	is_initial_briefing = true
@@ -167,11 +176,43 @@ func _build_ui() -> void:
 	mode_badge.add_theme_color_override("font_color", Color(1.0, 0.75, 0.25))
 	header.add_child(mode_badge)
 
+	btn_test_conn = Button.new()
+	btn_test_conn.text = "🔌 Tes"
+	btn_test_conn.tooltip_text = "Tes koneksi Gemini / Groq API"
+	btn_test_conn.add_theme_font_size_override("font_size", 10)
+	_style_button(btn_test_conn, Color(0.12, 0.24, 0.34, 0.95), Color(0.32, 0.72, 0.92, 0.88), Color(0.18, 0.34, 0.48, 1.0))
+	btn_test_conn.pressed.connect(func():
+		if llm_controller:
+			llm_controller.test_api_connection()
+	)
+	header.add_child(btn_test_conn)
+
 	btn_api_settings = Button.new()
 	btn_api_settings.text = "⚙ API Key"
 	_style_button(btn_api_settings, Color(0.18, 0.16, 0.30, 0.95), Color(0.55, 0.48, 0.88, 0.9), Color(0.26, 0.22, 0.42, 1.0))
 	btn_api_settings.pressed.connect(func(): api_settings_box.visible = not api_settings_box.visible)
 	header.add_child(btn_api_settings)
+
+	# --- Connection Status Banner (Shows OFFLINE / DISCONNECTED / CONNECTED clearly) ---
+	conn_banner_panel = PanelContainer.new()
+	var cb_sb := StyleBoxFlat.new()
+	cb_sb.bg_color = Color(0.16, 0.13, 0.08, 0.92)
+	cb_sb.border_color = Color(0.95, 0.70, 0.22, 0.85)
+	cb_sb.set_border_width_all(1)
+	cb_sb.set_corner_radius_all(5)
+	cb_sb.content_margin_left = 8
+	cb_sb.content_margin_right = 8
+	cb_sb.content_margin_top = 4
+	cb_sb.content_margin_bottom = 4
+	conn_banner_panel.add_theme_stylebox_override("panel", cb_sb)
+	vbox.add_child(conn_banner_panel)
+
+	conn_banner_label = Label.new()
+	conn_banner_label.text = "⚠ MODE OFFLINE: Mengecek konfigurasi API Key..."
+	conn_banner_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	conn_banner_label.add_theme_font_size_override("font_size", 10)
+	conn_banner_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.35))
+	conn_banner_panel.add_child(conn_banner_label)
 
 	# --- Collapsible API Key Settings ---
 	api_settings_box = VBoxContainer.new()
@@ -478,6 +519,49 @@ func _on_save_api_pressed() -> void:
 		llm_controller.save_api_keys_to_user_cfg(gemini_input.text, groq_input.text)
 	api_settings_box.visible = false
 
+func _on_connection_status_updated(mode_label_str: String, status_state: String, detail_text: String) -> void:
+	_on_llm_mode_changed(mode_label_str)
+	if not conn_banner_panel or not conn_banner_label:
+		return
+
+	var sb := StyleBoxFlat.new()
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(5)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+
+	match status_state:
+		"CONNECTED":
+			sb.bg_color = Color(0.06, 0.20, 0.14, 0.92)
+			sb.border_color = Color(0.25, 0.92, 0.55, 0.85)
+			conn_banner_label.text = "● TERHUBUNG: %s" % detail_text
+			conn_banner_label.add_theme_color_override("font_color", Color(0.45, 1.0, 0.68))
+		"CHECKING":
+			sb.bg_color = Color(0.08, 0.16, 0.24, 0.92)
+			sb.border_color = Color(0.35, 0.82, 1.0, 0.85)
+			conn_banner_label.text = "⏳ CEK KONEKSI: %s" % detail_text
+			conn_banner_label.add_theme_color_override("font_color", Color(0.55, 0.90, 1.0))
+		"DISCONNECTED":
+			sb.bg_color = Color(0.25, 0.08, 0.10, 0.95)
+			sb.border_color = Color(1.0, 0.35, 0.35, 0.95)
+			conn_banner_label.text = "✖ TIDAK TERSAMBUNG: %s" % detail_text
+			conn_banner_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.55))
+			if mode_badge:
+				mode_badge.text = "TIDAK TERSAMBUNG"
+				mode_badge.add_theme_color_override("font_color", Color(1.0, 0.40, 0.40))
+		_:
+			sb.bg_color = Color(0.20, 0.15, 0.06, 0.94)
+			sb.border_color = Color(1.0, 0.72, 0.22, 0.90)
+			conn_banner_label.text = "⚠ MODE OFFLINE: %s" % detail_text
+			conn_banner_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.38))
+			if mode_badge:
+				mode_badge.text = "OFFLINE (NO KEY)"
+				mode_badge.add_theme_color_override("font_color", Color(1.0, 0.75, 0.25))
+
+	conn_banner_panel.add_theme_stylebox_override("panel", sb)
+
 func _on_llm_mode_changed(mode_label_str: String) -> void:
 	if not mode_badge:
 		return
@@ -490,7 +574,12 @@ func _on_llm_mode_changed(mode_label_str: String) -> void:
 		mode_badge.add_theme_color_override("font_color", Color(0.35, 0.90, 1.0))
 		badge_col_idx = 1
 	else:
-		mode_badge.add_theme_color_override("font_color", Color(1.0, 0.72, 0.25))
+		if llm_controller and llm_controller.connection_state == "DISCONNECTED":
+			mode_badge.text = "TIDAK TERSAMBUNG"
+			mode_badge.add_theme_color_override("font_color", Color(1.0, 0.40, 0.40))
+		else:
+			mode_badge.text = "OFFLINE (NO KEY)"
+			mode_badge.add_theme_color_override("font_color", Color(1.0, 0.75, 0.25))
 		badge_col_idx = 2
 
 	if is_instance_valid(mode_icon_rect) and mode_icon_rect.texture is AtlasTexture:

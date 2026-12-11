@@ -170,8 +170,8 @@ func tools_list() -> Array[Dictionary]:
 		},
 		{
 			"name": "intercept_courier",
-			"description": "Kejar dan cegat Minion kurir musuh terdekat (menjatuhkan shard rusak, Ally -25 HP).",
-			"parameters": {"target_filter": ["nearest", "avoid_bridge_when_warning", "carrying_only"]}
+			"description": "Menuju zona target (jika diberikan) lalu mengejar dan mencegat Minion kurir musuh terdekat di sektor tersebut (menjatuhkan shard rusak, Ally -25 HP).",
+			"parameters": {"zone_name": VALID_ZONES, "target_filter": ["nearest", "avoid_bridge_when_warning", "carrying_only"]}
 		},
 		{
 			"name": "patrol_and_scout",
@@ -213,6 +213,12 @@ func tools_call(agent_id: String, tool_name: String, args: Dictionary, note_text
 		var z := str(args.get("zone_name", ""))
 		if not VALID_ZONES.has(z):
 			var err := "Parameter zone_name '%s' tidak valid! Pilihan sah: %s." % [z, ", ".join(VALID_ZONES)]
+			guardrail_blocked.emit(agent_id, tool_name, err)
+			return _record_and_fail(agent_id, tool_name, args, err)
+	elif tool_name == "intercept_courier" and args.has("zone_name") and str(args.get("zone_name", "")) != "":
+		var iz := str(args.get("zone_name", ""))
+		if not VALID_ZONES.has(iz):
+			var err := "Parameter zone_name '%s' tidak valid untuk intercept_courier! Pilihan sah: %s." % [iz, ", ".join(VALID_ZONES)]
 			guardrail_blocked.emit(agent_id, tool_name, err)
 			return _record_and_fail(agent_id, tool_name, args, err)
 

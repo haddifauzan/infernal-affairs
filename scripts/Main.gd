@@ -747,6 +747,12 @@ func _setup_tahap5_mas_and_llm() -> void:
 	llm_controller.name = "LLMAgentController"
 	add_child(llm_controller)
 	llm_controller.initialize(mcp_bridge, message_board)
+	llm_controller.connection_status_updated.connect(func(_m: String, st: String, detail: String):
+		if st == "DISCONNECTED" and is_instance_valid(command_note_hud) and not command_note_hud.visible:
+			_show_floating_alert("⚠ LLM tidak tersambung! Memakai Offline Fallback.", Color(1.0, 0.45, 0.35))
+			if is_instance_valid(message_board):
+				message_board.post_message("SYSTEM", detail, AgentMessageBoard.MsgType.WARN)
+	)
 
 	# Command Note HUD (Briefing Awal + Live Re-Command)
 	command_note_hud = CommandNoteHUDScript.new() as CommandNoteHUD
