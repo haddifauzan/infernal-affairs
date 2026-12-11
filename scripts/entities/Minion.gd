@@ -41,8 +41,10 @@ var hazard_manager: StochasticHazardManager = null
 var hazard_belief: float = 0.10
 var current_mdp_action: int = MDPSolver.Action.PINTAS
 var alert_badge: Sprite2D = null
+var stun_stars_sprite: Sprite2D = null
 var wait_timer: float = 0.0
 var panic_timer: float = 0.0
+var ally_stun_timer: float = 0.0
 var is_retreating: bool = false
 
 var move_speed: float = 140.0
@@ -190,7 +192,32 @@ func _setup_alert_badge() -> void:
 		alert_badge.visible = false
 		add_child(alert_badge)
 
+	if not stun_stars_sprite:
+		stun_stars_sprite = Sprite2D.new()
+		stun_stars_sprite.name = "StunStarsVFX"
+		var stars_tex: Texture2D = load("res://assets/sprites/effects/vfx_stun_stars.png")
+		if stars_tex:
+			stun_stars_sprite.texture = stars_tex
+			stun_stars_sprite.region_enabled = true
+			stun_stars_sprite.region_rect = Rect2(0, 0, 32, 32)
+		stun_stars_sprite.position = Vector2(0, -28)
+		stun_stars_sprite.scale = Vector2(0.9, 0.9)
+		stun_stars_sprite.z_index = 101
+		stun_stars_sprite.visible = false
+		add_child(stun_stars_sprite)
+
 func _update_alert_badge() -> void:
+	if is_instance_valid(stun_stars_sprite):
+		if ally_stun_timer > 0.0:
+			stun_stars_sprite.visible = true
+			var frame_idx := int(fmod(pulse_time * 8.0, 4.0))
+			stun_stars_sprite.region_rect = Rect2(frame_idx * 32, 0, 32, 32)
+			if alert_badge:
+				alert_badge.visible = false
+			return
+		else:
+			stun_stars_sprite.visible = false
+
 	if not alert_badge:
 		return
 
@@ -268,6 +295,7 @@ func on_intercepted_by_ally(ally: Node2D) -> void:
 
 	wait_timer = 2.5
 	panic_timer = 2.5
+	ally_stun_timer = 2.5
 	_update_alert_badge()
 
 	# Knockback 1 tile away from ally if walkable
@@ -357,6 +385,9 @@ func _physics_process(delta: float) -> void:
 
 	if wait_timer > 0.0:
 		wait_timer -= delta
+
+	if ally_stun_timer > 0.0:
+		ally_stun_timer -= delta
 
 	if panic_timer > 0.0:
 		panic_timer -= delta

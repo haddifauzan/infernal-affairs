@@ -75,6 +75,8 @@ var guard_scene: PackedScene  = preload("res://scenes/Guard.tscn")
 var spawned_minions: Array[MinionEntity] = []
 var guard_entity: GuardEntity = null
 const MINION_COUNT: int = 5
+const MINION_RESPAWN_DELAY: float = 20.0
+var minion_respawn_queue: Array[Dictionary] = []
 
 # --- Tahap 3: Map Props (Gate, Throne, Warning Sign, CSP Seal) ---
 var gate_sprite: Sprite2D = null
@@ -93,6 +95,9 @@ var sfx_gate_unlock: AudioStream
 var sfx_harvest_shard: AudioStream
 var sfx_deliver_shard: AudioStream
 var sfx_guard_awakened: AudioStream
+var sfx_ally_clash: AudioStream
+var sfx_board_ping: AudioStream
+var sfx_ally_ascend: AudioStream
 var bgm_boss_chamber: AudioStream
 var audio_player: AudioStreamPlayer
 var bgm_player: AudioStreamPlayer
@@ -105,6 +110,7 @@ var debug_visible: bool = true
 
 # --- Tahap 3: Player Stats HUD (Bottom Left) ---
 var player_hud_panel: PanelContainer
+var hud_hidden_bar: HBoxContainer
 var player_hud_toggle_btn: Button
 var player_hud_visible: bool = true
 var hud_avatar_rect: TextureRect
@@ -152,6 +158,9 @@ func _ready() -> void:
 	sfx_harvest_shard = load("res://assets/audio/sfx_harvest_shard.wav")
 	sfx_deliver_shard = load("res://assets/audio/sfx_deliver_shard.wav")
 	sfx_guard_awakened = load("res://assets/audio/sfx_guard_awakened.wav")
+	sfx_ally_clash = load("res://assets/audio/sfx_ally_clash.wav")
+	sfx_board_ping = load("res://assets/audio/sfx_board_ping.wav")
+	sfx_ally_ascend = load("res://assets/audio/sfx_ally_ascend.wav")
 	bgm_boss_chamber = load("res://assets/audio/bgm_boss_chamber.ogg")
 	gate_closed_tex = load("res://assets/sprites/map/obstacles/gate_hell_closed.png")
 	gate_open_tex = load("res://assets/sprites/map/obstacles/gate_hell_open.png")
@@ -344,6 +353,14 @@ func _cleanup_resource_nodes() -> void:
 	resource_nodes.clear()
 
 func _spawn_minions() -> void:
+	minion_respawn_queue.clear()
+	for i in range(MINION_COUNT):
+		_spawn_minion_slot(i, false)
+
+func _spawn_minion_slot(slot_idx: int, is_respawn: bool = false) -> void:
+	if GameState.guard_defeated or is_game_over:
+		return
+
 	var carrier_altars: Array[Vector2i] = [
 		Vector2i(17, 49),
 		Vector2i(33, 49),
@@ -351,46 +368,55 @@ func _spawn_minions() -> void:
 	]
 	var carrier_elems: Array[String] = ["Flame", "Shadow", "Blood"]
 
-	for i in range(MINION_COUNT):
-		var minion: MinionEntity = minion_scene.instantiate() as MinionEntity
-		minion.name = "Minion_%d" % i
-		minion.process_mode = Node.PROCESS_MODE_PAUSABLE
-		add_child(minion)
+	var minion: MinionEntity = minion_scene.instantiate() as MinionEntity
+	minion.name = "Minion_%d" % slot_idx
+	minion.process_mode = Node.PROCESS_MODE_PAUSABLE
+	minion.set_meta("slot_idx", slot_idx)
+	minion.set_meta("is_respawn", is_respawn)
+	add_child(minion)
 
-		# Spawn minion di dekat altar masing-masing (i < 3) atau di area liar yang jauh dari spawn Player
-		var pos = carrier_altars[i] if i < carrier_altars.size() else grid_manager.get_random_wilderness_pos()
-		if player and is_instance_valid(player):
-			var attempts := 0
-			while attempts < 15 and (abs(pos.x - player.grid_pos.x) + abs(pos.y - player.grid_pos.y)) <= 7:
-				attempts += 1
-				pos = grid_manager.get_random_wilderness_pos()
+	# Spawn minion di dekat altar masing-masing (slot_idx < 3) atau di area liar yang jauh dari spawn Player
+	var pos: Vector2i = carrier_altars[slot_idx] if slot_idx < carrier_altars.size() else grid_manager.get_random_wilderness_pos()
+	if player and is_instance_valid(player):
+		var attempts := 0
+		while attempts < 15 and (abs(pos.x - player.grid_pos.x) + abs(pos.y - player.grid_pos.y)) <= 7:
+			attempts += 1
+			pos = grid_manager.get_random_wilderness_pos()
 
-		minion.initialize(grid_manager, pos, player)
-		minion.set_algorithm(current_algorithm)
+	minion.initialize(grid_manager, pos, player)
+	minion.set_algorithm(current_algorithm)
 
-		# Tahap 4: First 3 minions configured as Autonomous Carrier Agents with Classical Planning
-		if i < 3:
-			var node: ResourceNodeEntity = resource_nodes[i] if i < resource_nodes.size() else null
-			minion.configure_as_carrier(
-				carrier_altars[i],
-				carrier_elems[i],
-				guard_grid_pos,
-				boss_grid_pos,
-				node
-			)
-			minion.supply_delivered.connect(_on_minion_supply_delivered)
-			minion.shard_harvested.connect(_on_minion_shard_harvested)
+	# Tahap 4: First 3 minions configured as Autonomous Carrier Agents with Classical Planning
+	if slot_idx < 3:
+		var node: ResourceNodeEntity = resource_nodes[slot_idx] if slot_idx < resource_nodes.size() else null
+		minion.configure_as_carrier(
+			carrier_altars[slot_idx],
+			carrier_elems[slot_idx],
+			guard_grid_pos,
+			boss_grid_pos,
+			node
+		)
+		minion.supply_delivered.connect(_on_minion_supply_delivered)
+		minion.shard_harvested.connect(_on_minion_shard_harvested)
 
-		# Tahap 4: Register with Stochastic Hazard Manager & Connect MDP Signals
-		if is_instance_valid(hazard_manager):
-			minion.set_hazard_manager(hazard_manager)
-		minion.hazard_scorched.connect(_on_minion_hazard_scorched)
-		minion.intercepted_by_player.connect(_on_minion_intercepted_by_player)
-		minion.intercepted_by_ally.connect(_on_minion_intercepted_by_ally)
-		minion.mdp_policy_shifted.connect(_on_minion_policy_shifted)
+	# Tahap 4: Register with Stochastic Hazard Manager & Connect MDP Signals
+	if is_instance_valid(hazard_manager):
+		minion.set_hazard_manager(hazard_manager)
+	minion.hazard_scorched.connect(_on_minion_hazard_scorched)
+	minion.intercepted_by_player.connect(_on_minion_intercepted_by_player)
+	minion.intercepted_by_ally.connect(_on_minion_intercepted_by_ally)
+	minion.mdp_policy_shifted.connect(_on_minion_policy_shifted)
 
-		minion.defeated.connect(_on_minion_defeated)
-		spawned_minions.append(minion)
+	minion.defeated.connect(_on_minion_defeated)
+	spawned_minions.append(minion)
+
+	if is_respawn and is_instance_valid(message_board):
+		var role_txt := "Kurir %s" % carrier_elems[slot_idx] if slot_idx < 3 else "Patroli"
+		message_board.post_message(
+			"SYSTEM",
+			"[RESPAWN] Minion_%d (%s) kembali muncul di Wilderness!" % [slot_idx, role_txt],
+			AgentMessageBoard.MsgType.INFO
+		)
 
 func _spawn_guard() -> void:
 	guard_entity = guard_scene.instantiate() as GuardEntity
@@ -405,6 +431,7 @@ func _spawn_guard() -> void:
 	guard_entity.position.x = (GridManager.CENTER_X + 1.0) * ts
 
 func _cleanup_npcs() -> void:
+	minion_respawn_queue.clear()
 	for m in spawned_minions:
 		if is_instance_valid(m):
 			m.queue_free()
@@ -552,9 +579,19 @@ func _on_minion_shard_harvested(minion: MinionEntity, elem: String) -> void:
 		_show_floating_alert("Minion memanen Shard %s dari Altar!" % elem, Color(1.0, 0.8, 0.25))
 
 func _on_minion_defeated(minion: MinionEntity) -> void:
-	var remaining: int = _count_alive_minions() - 1
+	var remaining: int = _count_alive_minions()
 	if is_instance_valid(logic_engine):
 		logic_engine.record_minion_defeated(minion.carried_element, remaining)
+	if is_instance_valid(message_board):
+		message_board.release_task("SYSTEM", minion.name)
+	if is_instance_valid(hazard_manager):
+		hazard_manager.unregister_minion(minion)
+	spawned_minions.erase(minion)
+
+	if not GameState.guard_defeated and not is_game_over:
+		var slot_idx: int = int(minion.get_meta("slot_idx")) if minion.has_meta("slot_idx") else 0
+		minion_respawn_queue.append({"slot": slot_idx, "timer": MINION_RESPAWN_DELAY})
+
 	if minion.carried_element != "":
 		_show_floating_alert("Minion dijatuhkan! Esensi %s berhasil disabotase." % minion.carried_element, Color(0.2, 1.0, 0.6))
 
@@ -616,11 +653,11 @@ func _on_minion_policy_shifted(minion: MinionEntity, action: int, belief: float)
 	if is_instance_valid(mdp_debug_hud):
 		mdp_debug_hud.update_mdp_display(belief, belief >= 0.40)
 
-func _spawn_dropped_shard(pos: Vector2i, elem: String) -> void:
+func _spawn_dropped_shard(pos: Vector2i, elem: String, shattered: bool = false) -> void:
 	var shard = DroppedShardScript.new() as DroppedShardEntity
 	shard.name = "DroppedShard_%s_%d_%d" % [elem, pos.x, pos.y]
 	shard.process_mode = Node.PROCESS_MODE_PAUSABLE
-	shard.initialize(grid_manager, pos, elem)
+	shard.initialize(grid_manager, pos, elem, shattered)
 	shard.collected.connect(_on_dropped_shard_collected)
 	add_child(shard)
 	active_dropped_shards.append(shard)
@@ -676,7 +713,10 @@ func _setup_tahap5_mas_and_llm() -> void:
 	message_board.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(message_board)
 
-	# Spawn 3 Ally Agents in Sacred Well Sanctuary
+	# Cleanup previous Ally instances if restarting
+	for old_a in spawned_allies:
+		if is_instance_valid(old_a):
+			old_a.queue_free()
 	spawned_allies.clear()
 	var ally_spawns: Array[Vector2i] = [
 		Vector2i(21, 45),
@@ -713,20 +753,28 @@ func _setup_tahap5_mas_and_llm() -> void:
 	command_note_hud.name = "CommandNoteHUD"
 	command_note_hud.visible = false
 	command_note_hud.pause_state_requested.connect(_on_command_hud_pause_requested)
+	command_note_hud.command_submitted.connect(func(_t, _n): _play_sfx(sfx_board_ping))
 	$CanvasLayer.add_child(command_note_hud)
 	command_note_hud.initialize(llm_controller, spawned_allies)
 
-	# Center CommandNoteHUD
+	# Center CommandNoteHUD cleanly above bottom HUD bar
 	var vp_size := get_viewport_rect().size
-	command_note_hud.position = Vector2(maxf(16.0, (vp_size.x - 540.0) * 0.5), maxf(24.0, (vp_size.y - 420.0) * 0.5))
+	command_note_hud.position = Vector2(maxf(16.0, (vp_size.x - 540.0) * 0.5), maxf(18.0, (vp_size.y - 410.0) * 0.25))
 
-	# MAS Debug HUD (Toggle with [N])
+	# MAS Debug HUD (Toggle with [N]) — positioned top-left without overlapping bottom Player HUD
 	mas_debug_hud = MASDebugHUDScript.new() as MASDebugHUD
 	mas_debug_hud.name = "MASDebugHUD"
 	mas_debug_hud.visible = false
-	mas_debug_hud.position = Vector2(16.0, 95.0)
+	mas_debug_hud.position = Vector2(16.0, 58.0)
 	$CanvasLayer.add_child(mas_debug_hud)
 	mas_debug_hud.initialize(message_board, mcp_bridge, llm_controller)
+
+	# Keep Player HUD & Hidden Quick Bar always interactive above non-modal debug panels
+	if is_instance_valid(player_hud_panel):
+		player_hud_panel.move_to_front()
+	if is_instance_valid(hud_hidden_bar):
+		hud_hidden_bar.move_to_front()
+	command_note_hud.move_to_front()
 
 	# Open Briefing Awal automatically on game start (auto-pauses cleanly)
 	command_note_hud.call_deferred("open_initial_briefing")
@@ -737,7 +785,8 @@ func _on_command_hud_pause_requested(should_pause: bool) -> void:
 	get_tree().paused = should_pause
 
 func _on_minion_intercepted_by_ally(minion: MinionEntity, ally: Node2D, elem: String) -> void:
-	_spawn_dropped_shard(minion.grid_pos, elem)
+	_spawn_dropped_shard(minion.grid_pos, elem, true)
+	_play_sfx(sfx_ally_clash)
 	var a_name: String = ally.agent_id if (is_instance_valid(ally) and "agent_id" in ally) else "Ally"
 	_show_floating_alert("⚔ %s mencegat Minion! Shard %s pecah/rusak!" % [a_name, elem], Color(0.35, 0.90, 1.0))
 	if is_instance_valid(logic_engine):
@@ -763,7 +812,15 @@ func _on_ally_hazard_damaged(ally: AllyAgent, damage: int, _tile: Vector2i) -> v
 	_show_floating_alert("🔥 %s tersengat Erupsi bridge_mid! (-%d HP)" % [ally.agent_id, damage], Color(1.0, 0.35, 0.15))
 
 func _trigger_ally_farewell_and_disband() -> void:
-	if spawned_allies.is_empty():
+	var deployed_allies: Array[AllyAgent] = []
+	for a in spawned_allies:
+		if is_instance_valid(a) and a.is_deployed:
+			deployed_allies.append(a)
+		elif is_instance_valid(a):
+			a.queue_free()
+
+	if deployed_allies.is_empty():
+		spawned_allies.clear()
 		return
 	if is_instance_valid(farewell_dialogue_panel):
 		return
@@ -774,29 +831,61 @@ func _trigger_ally_farewell_and_disband() -> void:
 	farewell_dialogue_panel.process_mode = Node.PROCESS_MODE_ALWAYS
 	farewell_dialogue_panel.custom_minimum_size = Vector2(520, 175)
 
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.09, 0.15, 0.96)
-	sb.border_width_left = 2
-	sb.border_width_top = 2
-	sb.border_width_right = 2
-	sb.border_width_bottom = 2
-	sb.border_color = Color(0.35, 0.90, 1.0, 0.9)
-	sb.corner_radius_top_left = 10
-	sb.corner_radius_top_right = 10
-	sb.corner_radius_bottom_left = 10
-	sb.corner_radius_bottom_right = 10
-	sb.content_margin_left = 18
-	sb.content_margin_top = 14
-	sb.content_margin_right = 18
-	sb.content_margin_bottom = 14
-	farewell_dialogue_panel.add_theme_stylebox_override("panel", sb)
+	var frame_tex: Texture2D = load("res://assets/sprites/ui/panel_dialogue_9slice.png")
+	if frame_tex:
+		var sbt := StyleBoxTexture.new()
+		sbt.texture = frame_tex
+		sbt.texture_margin_left = 12
+		sbt.texture_margin_top = 12
+		sbt.texture_margin_right = 12
+		sbt.texture_margin_bottom = 12
+		sbt.content_margin_left = 18
+		sbt.content_margin_top = 14
+		sbt.content_margin_right = 18
+		sbt.content_margin_bottom = 14
+		farewell_dialogue_panel.add_theme_stylebox_override("panel", sbt)
+	else:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.06, 0.09, 0.15, 0.96)
+		sb.border_width_left = 2
+		sb.border_width_top = 2
+		sb.border_width_right = 2
+		sb.border_width_bottom = 2
+		sb.border_color = Color(0.35, 0.90, 1.0, 0.9)
+		sb.corner_radius_top_left = 10
+		sb.corner_radius_top_right = 10
+		sb.corner_radius_bottom_left = 10
+		sb.corner_radius_bottom_right = 10
+		sb.content_margin_left = 18
+		sb.content_margin_top = 14
+		sb.content_margin_right = 18
+		sb.content_margin_bottom = 14
+		farewell_dialogue_panel.add_theme_stylebox_override("panel", sb)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 14)
+	farewell_dialogue_panel.add_child(hbox)
+
+	var avatar_tex: Texture2D = load("res://assets/sprites/characters/ally/ally_avatar.png")
+	if avatar_tex:
+		var av_rect := TextureRect.new()
+		av_rect.texture = avatar_tex
+		av_rect.custom_minimum_size = Vector2(72, 72)
+		av_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		av_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		hbox.add_child(av_rect)
 
 	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 10)
-	farewell_dialogue_panel.add_child(vbox)
+	hbox.add_child(vbox)
+
+	var deployed_names: Array[String] = []
+	for da in deployed_allies:
+		deployed_names.append(da.agent_id)
 
 	var title_lbl := Label.new()
-	title_lbl.text = "✦ ALLY SQUAD (Ally-1, Ally-2, Ally-3) — TUGAS SELESAI ✦"
+	title_lbl.text = "✦ ALLY SQUAD (%s) — TUGAS SELESAI ✦" % ", ".join(deployed_names)
 	title_lbl.add_theme_color_override("font_color", Color(0.35, 0.92, 1.0))
 	title_lbl.add_theme_font_size_override("font_size", 13)
 	vbox.add_child(title_lbl)
@@ -815,7 +904,8 @@ func _trigger_ally_farewell_and_disband() -> void:
 			farewell_dialogue_panel.queue_free()
 			farewell_dialogue_panel = null
 		get_tree().paused = false
-		for a in spawned_allies:
+		_play_sfx(sfx_ally_ascend)
+		for a in deployed_allies:
 			if is_instance_valid(a):
 				a.start_farewell_fly_away()
 		spawned_allies.clear()
@@ -1002,13 +1092,15 @@ func _handle_minion_encounter(minion: MinionEntity) -> void:
 
 	_start_battle_encounter(minion_config, func(winner: String):
 		if winner == "player":
+			var is_respawned_m: bool = minion.has_meta("is_respawn") and bool(minion.get_meta("is_respawn"))
 			minion.on_defeated()
-			var leveled_up := GameState.award_minion_exp()
+			var exp_gain := 25 if is_respawned_m else 50
+			var leveled_up := GameState.add_exp(exp_gain) if is_respawned_m else GameState.award_minion_exp()
 			if leveled_up:
 				_play_sfx(sfx_level_up)
 				_show_floating_alert("LEVEL UP! Naik ke Level %d! Syarat Gerbang Terpenuhi!" % GameState.level, Color(1.0, 0.85, 0.0))
 			else:
-				_show_floating_alert("Minion Dikalahkan! +50 EXP (%d/100)" % GameState.exp, Color(0.3, 1.0, 0.5))
+				_show_floating_alert("Minion Dikalahkan! +%d EXP (%d/100) [Respawn %ds]" % [exp_gain, GameState.exp, int(MINION_RESPAWN_DELAY)], Color(0.3, 1.0, 0.5))
 		elif winner == "retreat":
 			GameState.hp = maxi(20, int(GameState.max_hp * 0.5))
 			GameState.hp_changed.emit(GameState.hp)
@@ -1040,8 +1132,7 @@ func _handle_boss_encounter() -> void:
 func _show_pre_battle_briefing(type: String, enemy_node: Node2D) -> void:
 	is_in_battle = true
 	_freeze_overworld_map(true)
-	if is_instance_valid(player_hud_panel):
-		player_hud_panel.visible = false
+	_update_player_stats_hud()
 
 	if is_instance_valid(pre_battle_briefing_modal):
 		pre_battle_briefing_modal.queue_free()
@@ -1086,9 +1177,7 @@ func _show_pre_battle_briefing(type: String, enemy_node: Node2D) -> void:
 	pre_battle_briefing_modal.cancelled.connect(func():
 		is_in_battle = false
 		_freeze_overworld_map(false)
-		if is_instance_valid(player_hud_panel):
-			player_hud_panel.visible = true
-			_update_player_stats_hud()
+		_update_player_stats_hud()
 		encounter_cooldown = ENCOUNTER_COOLDOWN_TIME
 	)
 
@@ -1097,8 +1186,7 @@ func _show_pre_battle_briefing(type: String, enemy_node: Node2D) -> void:
 func _open_pre_battle_overlay(type: String, _enemy_node: Node2D) -> void:
 	is_in_battle = true
 	_freeze_overworld_map(true)
-	if is_instance_valid(player_hud_panel):
-		player_hud_panel.visible = false
+	_update_player_stats_hud()
 
 	var overlay = PreBattleLoadingOverlayScript.new()
 	var enemy_title: String
@@ -1176,9 +1264,7 @@ func _open_pre_battle_overlay(type: String, _enemy_node: Node2D) -> void:
 	overlay.cancelled.connect(func():
 		is_in_battle = false
 		_freeze_overworld_map(false)
-		if is_instance_valid(player_hud_panel):
-			player_hud_panel.visible = true
-			_update_player_stats_hud()
+		_update_player_stats_hud()
 		encounter_cooldown = 1.0
 	)
 
@@ -1269,8 +1355,7 @@ func _freeze_overworld_map(freeze: bool) -> void:
 func _start_battle_encounter(config: Dictionary, on_finished_cb: Callable) -> void:
 	is_in_battle = true
 	_freeze_overworld_map(true)
-	if is_instance_valid(player_hud_panel):
-		player_hud_panel.visible = false
+	_update_player_stats_hud()
 
 	if is_instance_valid(battle_hud):
 		battle_hud.queue_free()
@@ -1289,9 +1374,7 @@ func _start_battle_encounter(config: Dictionary, on_finished_cb: Callable) -> vo
 		is_in_battle = false
 		on_finished_cb.call(winner)
 		_freeze_overworld_map(false)
-		if is_instance_valid(player_hud_panel):
-			player_hud_panel.visible = true
-			_update_player_stats_hud()
+		_update_player_stats_hud()
 		encounter_cooldown = ENCOUNTER_COOLDOWN_TIME
 		_update_debug_hud()
 	)
@@ -1303,6 +1386,7 @@ func _start_battle_encounter(config: Dictionary, on_finished_cb: Callable) -> vo
 # GATE STATE CHANGES
 # ---------------------------------------------------------------
 func _dismiss_all_minions() -> void:
+	minion_respawn_queue.clear()
 	for m in spawned_minions:
 		if is_instance_valid(m) and not m.is_defeated:
 			m.is_active = false
@@ -1649,6 +1733,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if command_note_hud.is_typing_note():
 				return
 
+		# Allow toggling Player HUD [H] even when other HUDs / Pause are open
+		if event.keycode == KEY_H:
+			_toggle_player_hud()
+			return
+
 		# P key or Escape key to toggle Pause / Concept briefing
 		if event.keycode == KEY_P:
 			_toggle_pause_game()
@@ -1700,13 +1789,21 @@ func _unhandled_input(event: InputEvent) -> void:
 					if mas_debug_hud.visible:
 						mas_debug_hud.refresh_display()
 			KEY_T:
-				if is_instance_valid(command_note_hud):
-					if command_note_hud.visible:
-						command_note_hud.close_panel()
-					else:
-						command_note_hud.open_live_command()
-			KEY_H:
-				_toggle_player_hud()
+				_toggle_command_note_hud()
+
+func _toggle_command_note_hud() -> void:
+	if is_instance_valid(command_note_hud):
+		if command_note_hud.visible:
+			command_note_hud.close_panel()
+		else:
+			command_note_hud.open_live_command()
+			command_note_hud.move_to_front()
+
+func _toggle_mas_debug_hud() -> void:
+	if is_instance_valid(mas_debug_hud):
+		mas_debug_hud.visible = not mas_debug_hud.visible
+		if mas_debug_hud.visible:
+			mas_debug_hud.refresh_display()
 
 func _toggle_algorithm() -> void:
 	_set_algorithm("ucs" if current_algorithm == "astar" else "astar")
@@ -1733,13 +1830,24 @@ func _update_algo_label() -> void:
 		algo_label.modulate = Color("#00f5d4") if current_algorithm == "astar" else Color("#ffbe0b")
 
 func _physics_process(delta: float) -> void:
-	if is_game_paused or is_in_battle:
+	if is_game_paused or is_in_battle or get_tree().paused:
 		return
 
 	if encounter_cooldown > 0.0:
 		encounter_cooldown = maxf(0.0, encounter_cooldown - delta)
 	if scout_cooldown > 0.0:
 		scout_cooldown = maxf(0.0, scout_cooldown - delta)
+
+	# Tahap 5: Balanced Minion Respawn (20s per defeated slot while Guard is alive)
+	if not GameState.guard_defeated and not is_game_over and not minion_respawn_queue.is_empty():
+		var remaining_q: Array[Dictionary] = []
+		for item in minion_respawn_queue:
+			item["timer"] = float(item["timer"]) - delta
+			if float(item["timer"]) <= 0.0 and _count_alive_minions() < MINION_COUNT:
+				_spawn_minion_slot(int(item["slot"]), true)
+			else:
+				remaining_q.append(item)
+		minion_respawn_queue = remaining_q
 
 	# Auto-level up cheat: ensures player level is always at least gate requirement
 	if cheat_auto_level_enabled and GameState.level < GameState.gate_req_level:
@@ -1762,8 +1870,9 @@ func _physics_process(delta: float) -> void:
 func _build_player_stats_hud() -> void:
 	player_hud_panel = PanelContainer.new()
 	player_hud_panel.name = "PlayerStatsHUD"
+	player_hud_panel.process_mode = Node.PROCESS_MODE_ALWAYS
 	$CanvasLayer.add_child(player_hud_panel)
-	player_hud_panel.z_index = 15
+	player_hud_panel.z_index = 25
 
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.04, 0.03, 0.08, 0.92)
@@ -2021,24 +2130,95 @@ func _build_player_stats_hud() -> void:
 	)
 	mdp_ctrl_row.add_child(btn_tog_hud)
 
-	# Small floating pill button when player HUD is hidden
+	# Row 7: Tahap 5 Ally Prompt & MAS Quick-Launch Buttons
+	var ally_ctrl_row := HBoxContainer.new()
+	ally_ctrl_row.add_theme_constant_override("separation", 4)
+	right_vbox.add_child(ally_ctrl_row)
+
+	var btn_ally_prompt := Button.new()
+	btn_ally_prompt.text = "📜 Ally Prompt [T]"
+	btn_ally_prompt.tooltip_text = "Buka Panel Catatan & Perintah Ally LLM (Shortcut: T)"
+	btn_ally_prompt.add_theme_font_size_override("font_size", 8)
+	btn_ally_prompt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_ally_prompt.custom_minimum_size = Vector2(0, 20)
+	var ally_btn_s := StyleBoxFlat.new()
+	ally_btn_s.bg_color = Color(0.06, 0.38, 0.48, 0.95)
+	ally_btn_s.border_color = Color(0.25, 0.88, 1.0, 0.95)
+	ally_btn_s.set_border_width_all(1)
+	ally_btn_s.set_corner_radius_all(3)
+	btn_ally_prompt.add_theme_stylebox_override("normal", ally_btn_s)
+	btn_ally_prompt.pressed.connect(_toggle_command_note_hud)
+	ally_ctrl_row.add_child(btn_ally_prompt)
+
+	var btn_mas_hud := Button.new()
+	btn_mas_hud.text = "🧠 MAS HUD [N]"
+	btn_mas_hud.tooltip_text = "Buka Panel Debug CoT, MCP, Memory & Message Board (Shortcut: N)"
+	btn_mas_hud.add_theme_font_size_override("font_size", 8)
+	btn_mas_hud.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_mas_hud.custom_minimum_size = Vector2(0, 20)
+	var mas_btn_s := StyleBoxFlat.new()
+	mas_btn_s.bg_color = Color(0.22, 0.18, 0.44, 0.95)
+	mas_btn_s.border_color = Color(0.58, 0.48, 0.95, 0.95)
+	mas_btn_s.set_border_width_all(1)
+	mas_btn_s.set_corner_radius_all(3)
+	btn_mas_hud.add_theme_stylebox_override("normal", mas_btn_s)
+	btn_mas_hud.pressed.connect(_toggle_mas_debug_hud)
+	ally_ctrl_row.add_child(btn_mas_hud)
+
+	# Small floating quick bar when player HUD is hidden (always accessible!)
+	hud_hidden_bar = HBoxContainer.new()
+	hud_hidden_bar.name = "PlayerHUDHiddenBar"
+	hud_hidden_bar.process_mode = Node.PROCESS_MODE_ALWAYS
+	hud_hidden_bar.add_theme_constant_override("separation", 6)
+	hud_hidden_bar.z_index = 25
+	hud_hidden_bar.visible = false
+	$CanvasLayer.add_child(hud_hidden_bar)
+
 	player_hud_toggle_btn = Button.new()
 	player_hud_toggle_btn.name = "PlayerHUDShowBtn"
 	player_hud_toggle_btn.text = "🛡️ Player HUD [H]"
 	player_hud_toggle_btn.tooltip_text = "Tampilkan kembali Player Stats HUD (Shortcut: H)"
 	player_hud_toggle_btn.add_theme_font_size_override("font_size", 9)
 	player_hud_toggle_btn.custom_minimum_size = Vector2(110, 24)
-	player_hud_toggle_btn.z_index = 15
 	var show_s := StyleBoxFlat.new()
-	show_s.bg_color = Color(0.04, 0.03, 0.08, 0.90)
+	show_s.bg_color = Color(0.04, 0.03, 0.08, 0.92)
 	show_s.border_color = Color(0.0, 0.85, 0.75, 0.85)
 	show_s.set_border_width_all(1)
 	show_s.set_corner_radius_all(5)
 	show_s.set_content_margin_all(3)
 	player_hud_toggle_btn.add_theme_stylebox_override("normal", show_s)
 	player_hud_toggle_btn.pressed.connect(_toggle_player_hud)
-	player_hud_toggle_btn.visible = false
-	$CanvasLayer.add_child(player_hud_toggle_btn)
+	hud_hidden_bar.add_child(player_hud_toggle_btn)
+
+	var mini_ally_btn := Button.new()
+	mini_ally_btn.text = "📜 Ally [T]"
+	mini_ally_btn.tooltip_text = "Buka Ally Prompt HUD (Shortcut: T)"
+	mini_ally_btn.add_theme_font_size_override("font_size", 9)
+	mini_ally_btn.custom_minimum_size = Vector2(82, 24)
+	var ma_s := StyleBoxFlat.new()
+	ma_s.bg_color = Color(0.06, 0.34, 0.44, 0.94)
+	ma_s.border_color = Color(0.25, 0.88, 1.0, 0.92)
+	ma_s.set_border_width_all(1)
+	ma_s.set_corner_radius_all(5)
+	ma_s.set_content_margin_all(3)
+	mini_ally_btn.add_theme_stylebox_override("normal", ma_s)
+	mini_ally_btn.pressed.connect(_toggle_command_note_hud)
+	hud_hidden_bar.add_child(mini_ally_btn)
+
+	var mini_mas_btn := Button.new()
+	mini_mas_btn.text = "🧠 MAS [N]"
+	mini_mas_btn.tooltip_text = "Buka MAS Debug HUD (Shortcut: N)"
+	mini_mas_btn.add_theme_font_size_override("font_size", 9)
+	mini_mas_btn.custom_minimum_size = Vector2(78, 24)
+	var mm_s := StyleBoxFlat.new()
+	mm_s.bg_color = Color(0.20, 0.16, 0.40, 0.94)
+	mm_s.border_color = Color(0.58, 0.48, 0.95, 0.92)
+	mm_s.set_border_width_all(1)
+	mm_s.set_corner_radius_all(5)
+	mm_s.set_content_margin_all(3)
+	mini_mas_btn.add_theme_stylebox_override("normal", mm_s)
+	mini_mas_btn.pressed.connect(_toggle_mas_debug_hud)
+	hud_hidden_bar.add_child(mini_mas_btn)
 
 	_update_player_stats_hud()
 	_reposition_hud_panels()
@@ -2054,14 +2234,17 @@ func _reposition_hud_panels() -> void:
 	var vp_size: Vector2 = vp.get_visible_rect().size
 
 	if is_instance_valid(player_hud_panel):
-		var hud_w: float = 385.0
-		var hud_h: float = 142.0
+		var hud_w: float = 390.0
+		var hud_h: float = 166.0
 		player_hud_panel.custom_minimum_size = Vector2(hud_w, hud_h)
 		player_hud_panel.size = Vector2(hud_w, hud_h)
 		player_hud_panel.position = Vector2(16.0, maxf(16.0, vp_size.y - hud_h - 16.0))
 
-	if is_instance_valid(player_hud_toggle_btn):
-		player_hud_toggle_btn.position = Vector2(16.0, maxf(16.0, vp_size.y - 32.0 - 16.0))
+	if is_instance_valid(hud_hidden_bar):
+		hud_hidden_bar.position = Vector2(16.0, maxf(16.0, vp_size.y - 32.0 - 16.0))
+
+	if is_instance_valid(command_note_hud):
+		command_note_hud.position = Vector2(maxf(16.0, (vp_size.x - 540.0) * 0.5), maxf(18.0, (vp_size.y - 410.0) * 0.25))
 
 	if is_instance_valid(debug_panel):
 		var dbg_w: float = 340.0
@@ -2082,8 +2265,8 @@ func _update_player_stats_hud() -> void:
 
 	# Only visible when not in battle and not hidden by user
 	player_hud_panel.visible = (not is_in_battle) and player_hud_visible
-	if is_instance_valid(player_hud_toggle_btn):
-		player_hud_toggle_btn.visible = (not is_in_battle) and (not player_hud_visible)
+	if is_instance_valid(hud_hidden_bar):
+		hud_hidden_bar.visible = (not is_in_battle) and (not player_hud_visible)
 
 	if player_hud_panel.visible:
 		_reposition_hud_panels()

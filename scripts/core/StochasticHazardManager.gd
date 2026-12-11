@@ -29,7 +29,7 @@ var fissure_tiles: Array[Vector2i] = [
 ]
 
 # --- Timing Configurations ---
-@export var manual_control_only: bool = true
+@export var manual_control_only: bool = false
 @export var dormant_min_time: float = 3.5
 @export var dormant_max_time: float = 5.0
 @export var warning_time: float = 1.8
@@ -273,7 +273,7 @@ func _check_collisions(_delta: float) -> void:
 	# 3. Ally agent check (-50 HP + knockback)
 	for a in active_allies:
 		if is_instance_valid(a) and ("grid_pos" in a) and ("is_recovering" in a) and not a.is_recovering:
-			if "is_disbanding" in a and a.is_disbanding:
+			if ("is_deployed" in a and not a.is_deployed) or ("is_disbanding" in a and a.is_disbanding):
 				continue
 			var a_pos: Vector2i = a.grid_pos
 			if fissure_tiles.has(a_pos):

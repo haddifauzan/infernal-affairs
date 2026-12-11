@@ -59,17 +59,20 @@ Agar koordinasi MAS & *Bayesian/LLM decision* terlihat langsung di kepala Ally t
 
 ## 📋 3. Checklist Pengadaan Aset Tahap 5
 
-| Kode | Nama Aset | Prioritas | Status | Catatan / Placeholder Sementara |
+| Kode | Nama Aset | Prioritas | Status | Lokasi File & Catatan |
 | :---: | :--- | :---: | :---: | :--- |
-| `T5-A1` | Ally Idle & Walk Spritesheet | Tinggi | ⬜ Belum | Sementara bisa pakai `player_idle.png` / `player_run.png` dengan tint cyan/biru |
-| `T5-A2` | Ally Recovering / Knocked-Down | Sedang | ⬜ Belum | Sementara bisa pakai modulasi transparan + timer teks |
-| `T5-A3` | Ally Fly-Away / Ascension VFX | Tinggi | ⬜ Belum | Dibutuhkan untuk adegan bubar setelah Guard kalah |
-| `T5-B1` | Pixel Emote Bubbles (`!`, `⚔`, `💬`, `✦`) | Tinggi | ⬜ Belum | Sangat membantu keterbacaan MAS di layar |
-| `T5-B2` | Minion Stunned Stars | Sedang | ⬜ Belum | Efek visual stun 2.5 detik pada Minion |
-| `T5-B3` | Ally Portrait (Dialogue Box) | Sedang | ⬜ Belum | Untuk Dialogue Box pesan terakhir Ally |
-| `T5-B4` | Shattered / Broken Shards (3 Elemen) | Tinggi | ⬜ Belum | Pecahan shard rusak di tanah (tidak bisa diambil balik oleh Minion) |
-| `T5-C3` | Dialogue Box 9-Slice Frame | Sedang | ⬜ Belum | Sementara bisa pakai `StyleBoxFlat` Godot |
-| `T5-D1..D3` | Audio SFX Tahap 5 | Rendah | ⬜ Belum | Sementara bisa pakai ulang SFX yang ada di `assets/audio/` |
+| `T5-A1` | Ally Idle & Walk Spritesheet | Tinggi | ✅ Selesai | `assets/sprites/characters/ally/ally_idle.png`, `ally_run.png` (400×600, 4×4) |
+| `T5-A2` | Ally Recovering / Knocked-Down | Sedang | ✅ Selesai | `assets/sprites/characters/ally/ally_recover.png` (100×150) |
+| `T5-A3` | Ally Fly-Away / Ascension VFX | Tinggi | ✅ Selesai | `assets/sprites/effects/vfx_ally_ascend.png` (256×64, 4 frame) |
+| `T5-A4` | Ally Aura / Selection Ring | Sedang | ✅ Selesai | `assets/sprites/ui/effects/aura_ally.png` (128×128) |
+| `T5-B1` | Pixel Emote Bubbles (`!`, `⚔`, `💬`, `✦`) | Tinggi | ✅ Selesai | `assets/sprites/ui/effects/ally_emote_bubbles.png` (128×32, 4 frame) |
+| `T5-B2` | Minion Stunned Stars | Sedang | ✅ Selesai | `assets/sprites/effects/vfx_stun_stars.png` (128×32, 4 frame) |
+| `T5-B3` | Ally Portrait (Dialogue Box) | Sedang | ✅ Selesai | `assets/sprites/characters/ally/ally_avatar.png` (128×128) |
+| `T5-B4` | Shattered / Broken Shards (3 Elemen) | Tinggi | ✅ Selesai | `assets/sprites/map/obstacles/shards_broken_sheet.png` (96×32, 3 varian) |
+| `T5-C1` | Command Note / Scroll Icon | Sedang | ✅ Selesai | `assets/sprites/ui/skills/icon_command_scroll.png` (32×32) |
+| `T5-C2` | Mode Status Badges (Gemini/Groq/Offline) | Sedang | ✅ Selesai | `assets/sprites/ui/skills/icon_llm_modes.png` (48×16, 3 ikon) |
+| `T5-C3` | Dialogue Box 9-Slice Frame | Sedang | ✅ Selesai | `assets/sprites/ui/panel_dialogue_9slice.png` (48×48, 9-slice) |
+| `T5-D1..D3` | Audio SFX Tahap 5 | Rendah | ✅ Selesai | `assets/audio/sfx_ally_clash.wav`, `sfx_board_ping.wav`, `sfx_ally_ascend.wav` |
 
 ---
 

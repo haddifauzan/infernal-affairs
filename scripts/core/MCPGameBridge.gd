@@ -119,6 +119,7 @@ func _build_world_state_resource() -> Dictionary:
 			allies_state.append({
 				"id": a.agent_id,
 				"role": a.agent_role,
+				"deployed": a.is_deployed,
 				"hp": a.current_hp,
 				"recovering": a.is_recovering,
 				"respawn_left": snappedf(a.respawn_timer, 0.1),

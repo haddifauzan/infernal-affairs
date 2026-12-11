@@ -28,6 +28,7 @@ var agent_id: String = "Ally-1"
 var agent_role: String = "Vanguard"
 var ally_index: int = 0
 var current_hp: int = MAX_HP
+var is_deployed: bool = false
 var is_recovering: bool = false
 var is_disbanding: bool = false
 var respawn_timer: float = 0.0
@@ -51,9 +52,9 @@ var minions_ref: Array = []
 var dropped_shards_ref: Array = []
 
 # --- Current Task / MCP Command State ---
-var active_note: String = "Patroli dan cegat kurir di jalur terdekat."
-var current_action: String = "patrol_and_scout"
-var current_target_zone: String = "detour_west"
+var active_note: String = "Menunggu perintah Player."
+var current_action: String = "idle"
+var current_target_zone: String = "sanctuary"
 var avoid_bridge_when_warning: bool = true
 var claimed_target_id: String = ""
 var current_target_minion: Node2D = null
@@ -72,14 +73,15 @@ var pulse_time: float = 0.0
 var name_label: Label
 var hp_bar_bg: ColorRect
 var hp_bar_fill: ColorRect
+var emote_sprite: Sprite2D
 var emote_label: Label
 var recover_label: Label
 var emote_timer: float = 0.0
 
 const ALLY_COLORS: Array[Color] = [
-	Color(0.25, 0.85, 1.0),  # Ally-1: Bright Cyan
-	Color(0.25, 1.0, 0.78),  # Ally-2: Aqua Mint
-	Color(0.55, 0.72, 1.0)   # Ally-3: Sky Indigo
+	Color(0.80, 0.98, 1.0),  # Ally-1: Bright Ice Cyan
+	Color(0.65, 1.0, 0.88),  # Ally-2: Aqua Mint
+	Color(0.78, 0.84, 1.0)   # Ally-3: Sky Indigo
 ]
 
 const ZONE_COORDS: Dictionary = {
@@ -131,10 +133,32 @@ func initialize(
 	if hazard_manager and hazard_manager.has_method("register_ally"):
 		hazard_manager.register_ally(self)
 
+	is_deployed = false
+	visible = false
+	current_action = "idle"
 	set_grid_position(start_pos)
 	_apply_ally_tint()
 	if name_label:
 		name_label.text = agent_id
+
+func deploy_if_needed() -> void:
+	if is_deployed:
+		return
+	is_deployed = true
+	is_recovering = false
+	current_hp = MAX_HP
+	visible = true
+	set_grid_position(sanctuary_pos)
+	_apply_ally_tint()
+	_update_hp_ui()
+	if aura_sprite:
+		aura_sprite.visible = true
+	if recover_label:
+		recover_label.visible = false
+	if message_board:
+		message_board.post_message(agent_id, "[SPAWN] %s diterjunkan ke Sanctuary dan siap bertugas!" % agent_id, AgentMessageBoard.MsgType.INFO)
+	show_emote("✦", Color(0.35, 0.95, 1.0), 1.8)
+	hp_changed.emit(self, current_hp, MAX_HP)
 
 func set_world_arrays(minions: Array, shards: Array) -> void:
 	minions_ref = minions
@@ -149,6 +173,8 @@ func set_grid_position(new_pos: Vector2i) -> void:
 	position = target_world_pos
 
 func apply_mcp_command(action_name: String, args: Dictionary, note_text: String = "") -> void:
+	deploy_if_needed()
+
 	if note_text != "":
 		active_note = note_text
 
@@ -170,7 +196,7 @@ func apply_mcp_command(action_name: String, args: Dictionary, note_text: String 
 	action_changed.emit(self, current_action, current_target_zone)
 
 func _physics_process(delta: float) -> void:
-	if is_disbanding:
+	if not is_deployed or is_disbanding:
 		return
 
 	pulse_time += delta
@@ -180,12 +206,18 @@ func _physics_process(delta: float) -> void:
 		hazard_cooldown -= delta
 	if emote_timer > 0.0:
 		emote_timer -= delta
-		if emote_timer <= 0.0 and emote_label:
-			emote_label.visible = false
+		if emote_timer <= 0.0:
+			if emote_label:
+				emote_label.visible = false
+			if emote_sprite:
+				emote_sprite.visible = false
 
 	# Recovering / Respawn Cooldown state (30 seconds at Sanctuary)
 	if is_recovering:
 		respawn_timer -= delta
+		if anim_sprite and anim_sprite.sprite_frames and anim_sprite.sprite_frames.has_animation("recover"):
+			if anim_sprite.animation != "recover":
+				anim_sprite.play("recover")
 		if recover_label:
 			recover_label.visible = true
 			recover_label.text = "RECOVERING %ds" % ceili(maxf(0.0, respawn_timer))
@@ -204,7 +236,7 @@ func _physics_process(delta: float) -> void:
 
 	if aura_sprite:
 		var pulse := 1.0 + sin(pulse_time * 3.5) * 0.06
-		aura_sprite.scale = Vector2(0.18, 0.09) * pulse
+		aura_sprite.scale = Vector2(0.28, 0.28) * pulse
 
 	if not grid_manager:
 		return
@@ -264,6 +296,11 @@ func _resolve_action_destination() -> Vector2i:
 
 	# Priority 4: Patrol & Scout
 	if current_action == "patrol_and_scout":
+		# SOP-3 Handoff: Pick up nearby shattered shard if coordination is enabled
+		if message_board and message_board.mas_coordination_enabled:
+			var near_shard := _find_best_dropped_shard(5)
+			if near_shard != null:
+				return near_shard.grid_pos
 		var zone_center := _get_zone_pos(current_target_zone)
 		var patrol_offset := Vector2i(int(round(cos(pulse_time * 0.7 + ally_index) * 2.0)), int(round(sin(pulse_time * 0.7 + ally_index) * 2.0)))
 		var candidate := zone_center + patrol_offset
@@ -271,8 +308,12 @@ func _resolve_action_destination() -> Vector2i:
 			return candidate
 		return zone_center
 
-	# Default: move_to_zone
-	return _get_zone_pos(current_target_zone)
+	# Priority 5: Explicit move_to_zone
+	if current_action == "move_to_zone":
+		return _get_zone_pos(current_target_zone)
+
+	# Idle / undeployed: stay at current position
+	return grid_pos
 
 func _apply_bridge_safety_detour(dest: Vector2i) -> Vector2i:
 	if not avoid_bridge_when_warning:
@@ -413,7 +454,7 @@ func _check_hazard_observation(delta: float) -> void:
 			message_board.clear_bridge_danger(agent_id)
 
 func on_hazard_eruption_hit(tile: Vector2i) -> void:
-	if is_recovering or is_disbanding or hazard_cooldown > 0.0:
+	if not is_deployed or is_recovering or is_disbanding or hazard_cooldown > 0.0:
 		return
 	hazard_cooldown = HAZARD_COOLDOWN
 	show_emote("!", Color(1.0, 0.2, 0.1), 2.0)
@@ -427,7 +468,7 @@ func on_hazard_eruption_hit(tile: Vector2i) -> void:
 	take_damage(HAZARD_DAMAGE, "Erupsi Magma di bridge_mid")
 
 func take_damage(amount: int, reason: String = "Combat") -> void:
-	if is_recovering or is_disbanding:
+	if not is_deployed or is_recovering or is_disbanding:
 		return
 	current_hp = maxi(0, current_hp - amount)
 	_update_hp_ui()
@@ -462,7 +503,11 @@ func _enter_recovering_state(reason: String) -> void:
 	claimed_target_id = ""
 	set_grid_position(sanctuary_pos)
 	if anim_sprite:
-		anim_sprite.modulate.a = 0.35
+		if anim_sprite.sprite_frames and anim_sprite.sprite_frames.has_animation("recover"):
+			anim_sprite.play("recover")
+			anim_sprite.modulate.a = 0.90
+		else:
+			anim_sprite.modulate.a = 0.35
 	if aura_sprite:
 		aura_sprite.visible = false
 	if recover_label:
@@ -474,6 +519,8 @@ func _complete_respawn() -> void:
 	current_hp = MAX_HP
 	_update_hp_ui()
 	_apply_ally_tint()
+	if anim_sprite:
+		anim_sprite.play("idle_down")
 	if aura_sprite:
 		aura_sprite.visible = true
 	if recover_label:
@@ -493,6 +540,24 @@ func start_farewell_fly_away() -> void:
 		recover_label.visible = false
 	show_emote("✦", Color(1.0, 0.9, 0.3), 2.5)
 
+	# T5-A3: Spawn radiant spectral wings ascension VFX behind Ally
+	var wings_tex: Texture2D = load("res://assets/sprites/effects/vfx_ally_ascend.png")
+	if wings_tex:
+		var wings := AnimatedSprite2D.new()
+		wings.name = "AscendWingsVFX"
+		var wframes := SpriteFrames.new()
+		wframes.add_animation("ascend")
+		wframes.set_animation_loop("ascend", true)
+		wframes.set_animation_speed("ascend", 8.0)
+		for col in range(4):
+			wframes.add_frame("ascend", _slice_texture(wings_tex, col, 0, 4, 1))
+		wings.sprite_frames = wframes
+		wings.scale = Vector2(0.95, 0.95)
+		wings.position = Vector2(0, -10)
+		wings.z_index = -1
+		add_child(wings)
+		wings.play("ascend")
+
 	var tw := create_tween()
 	tw.set_parallel(true)
 	tw.tween_property(self, "position:y", position.y - 160.0, 1.3).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
@@ -500,12 +565,29 @@ func start_farewell_fly_away() -> void:
 	tw.chain().tween_callback(queue_free)
 
 func show_emote(symbol: String, color: Color, duration: float = 1.5) -> void:
-	if not emote_label:
-		return
-	emote_label.text = symbol
-	emote_label.add_theme_color_override("font_color", color)
-	emote_label.visible = true
 	emote_timer = duration
+	var frame_idx := -1
+	match symbol:
+		"!":
+			frame_idx = 0
+		"⚔":
+			frame_idx = 1
+		"💬":
+			frame_idx = 2
+		"✦":
+			frame_idx = 3
+
+	if emote_sprite and emote_sprite.texture and frame_idx >= 0:
+		emote_sprite.region_rect = Rect2(frame_idx * 32, 0, 32, 32)
+		emote_sprite.visible = true
+		if emote_label:
+			emote_label.visible = false
+	elif emote_label:
+		emote_label.text = symbol
+		emote_label.add_theme_color_override("font_color", color)
+		emote_label.visible = true
+		if emote_sprite:
+			emote_sprite.visible = false
 
 func _get_zone_pos(zone_name: String) -> Vector2i:
 	if zone_name == "sanctuary":
@@ -534,14 +616,25 @@ func _setup_animations() -> void:
 		frames.set_animation_loop("run_" + dir_name, true)
 		frames.set_animation_speed("run_" + dir_name, 9.0)
 
-	var idle_tex: Texture2D = load("res://assets/sprites/characters/player/player_idle.png")
-	var run_tex: Texture2D = load("res://assets/sprites/characters/player/player_run.png")
+	var idle_tex: Texture2D = load("res://assets/sprites/characters/ally/ally_idle.png")
+	var run_tex: Texture2D = load("res://assets/sprites/characters/ally/ally_run.png")
+	if not idle_tex:
+		idle_tex = load("res://assets/sprites/characters/player/player_idle.png")
+	if not run_tex:
+		run_tex = load("res://assets/sprites/characters/player/player_run.png")
 	if idle_tex and run_tex:
 		var dirs_order := ["down", "up", "left"]
 		for row in range(3):
 			for col in range(4):
 				frames.add_frame("idle_" + dirs_order[row], _slice_texture(idle_tex, col, row, 4, 4))
 				frames.add_frame("run_" + dirs_order[row], _slice_texture(run_tex, col, row, 4, 4))
+
+	var rec_tex: Texture2D = load("res://assets/sprites/characters/ally/ally_recover.png")
+	if rec_tex:
+		frames.add_animation("recover")
+		frames.set_animation_loop("recover", true)
+		frames.set_animation_speed("recover", 2.0)
+		frames.add_frame("recover", rec_tex)
 
 	anim_sprite.sprite_frames = frames
 	anim_sprite.play("idle_down")
@@ -556,13 +649,15 @@ func _apply_ally_tint() -> void:
 func _setup_aura() -> void:
 	if not aura_sprite:
 		return
-	var aura_tex: Texture2D = load("res://assets/sprites/ui/effects/aura_player.png")
+	var aura_tex: Texture2D = load("res://assets/sprites/ui/effects/aura_ally.png")
+	if not aura_tex:
+		aura_tex = load("res://assets/sprites/ui/effects/aura_player.png")
 	if aura_tex:
 		aura_sprite.texture = aura_tex
 	var c := ALLY_COLORS[ally_index % ALLY_COLORS.size()]
-	aura_sprite.modulate = Color(c.r, c.g, c.b, 0.55)
-	aura_sprite.scale = Vector2(0.18, 0.09)
-	aura_sprite.position = Vector2(0, 10)
+	aura_sprite.modulate = Color(c.r, c.g, c.b, 0.72)
+	aura_sprite.scale = Vector2(0.28, 0.28)
+	aura_sprite.position = Vector2(0, 8)
 	aura_sprite.z_index = -1
 
 func _setup_overlay_ui() -> void:
@@ -592,6 +687,19 @@ func _setup_overlay_ui() -> void:
 	hp_bar_fill.size = Vector2(26, 2)
 	hp_bar_fill.z_index = 11
 	add_child(hp_bar_fill)
+
+	emote_sprite = Sprite2D.new()
+	emote_sprite.name = "EmoteBubbleSprite"
+	var bubbles_tex: Texture2D = load("res://assets/sprites/ui/effects/ally_emote_bubbles.png")
+	if bubbles_tex:
+		emote_sprite.texture = bubbles_tex
+		emote_sprite.region_enabled = true
+		emote_sprite.region_rect = Rect2(0, 0, 32, 32)
+	emote_sprite.position = Vector2(15, -31)
+	emote_sprite.scale = Vector2(0.65, 0.65)
+	emote_sprite.visible = false
+	emote_sprite.z_index = 12
+	add_child(emote_sprite)
 
 	emote_label = Label.new()
 	emote_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

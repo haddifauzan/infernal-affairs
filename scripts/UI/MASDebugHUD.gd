@@ -25,7 +25,7 @@ var content_rtl: RichTextLabel
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	custom_minimum_size = Vector2(560, 410)
+	custom_minimum_size = Vector2(520, 355)
 	_setup_styles()
 	_build_ui()
 
@@ -126,7 +126,7 @@ func _build_ui() -> void:
 	# --- Content RichTextLabel ---
 	content_rtl = RichTextLabel.new()
 	content_rtl.bbcode_enabled = true
-	content_rtl.custom_minimum_size = Vector2(530, 290)
+	content_rtl.custom_minimum_size = Vector2(495, 235)
 	content_rtl.scroll_following = true
 	content_rtl.add_theme_font_size_override("normal_font_size", 11)
 	vbox.add_child(content_rtl)

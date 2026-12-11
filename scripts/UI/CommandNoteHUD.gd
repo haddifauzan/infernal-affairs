@@ -29,6 +29,7 @@ var agent_cooldowns: Dictionary = {
 
 # --- UI Nodes ---
 var title_label: Label
+var mode_icon_rect: TextureRect
 var mode_badge: Label
 var btn_api_settings: Button
 var api_settings_box: VBoxContainer
@@ -60,12 +61,12 @@ func initialize(controller: LLMAgentController, allies: Array) -> void:
 
 func open_initial_briefing() -> void:
 	is_initial_briefing = true
-	selected_target = "All"
+	selected_target = "Ally-1"
 	_refresh_target_buttons()
 	title_label.text = "✦ BRIEFING AWAL ALLY SQUAD (TAHAP 5) ✦"
-	btn_send.text = "Kirim Perintah & Mulai"
-	btn_close_or_skip.text = "Lewati (Default)"
-	note_input.text = "Amankan jalur barat & timur, hindari jembatan tengah saat bahaya, dan amankan shard."
+	btn_send.text = "Spawn & Kirim Perintah"
+	btn_close_or_skip.text = "Lewati (Belum Spawn)"
+	note_input.text = "Cegat kurir pembawa kristal di jalur barat secara aman, hindari jembatan tengah saat bahaya."
 	visible = true
 	pause_state_requested.emit(true)
 	note_input.grab_focus()
@@ -132,12 +133,33 @@ func _build_ui() -> void:
 	header.add_theme_constant_override("separation", 6)
 	vbox.add_child(header)
 
+	var scroll_tex: Texture2D = load("res://assets/sprites/ui/skills/icon_command_scroll.png")
+	if scroll_tex:
+		var scroll_icon := TextureRect.new()
+		scroll_icon.texture = scroll_tex
+		scroll_icon.custom_minimum_size = Vector2(22, 22)
+		scroll_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		scroll_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		header.add_child(scroll_icon)
+
 	title_label = Label.new()
 	title_label.text = "✦ LIVE RE-COMMAND (CATATAN TAKTIS ALLY) ✦"
 	title_label.add_theme_color_override("font_color", Color(0.35, 0.90, 1.0))
 	title_label.add_theme_font_size_override("font_size", 13)
 	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title_label)
+
+	var modes_tex: Texture2D = load("res://assets/sprites/ui/skills/icon_llm_modes.png")
+	if modes_tex:
+		mode_icon_rect = TextureRect.new()
+		var atlas := AtlasTexture.new()
+		atlas.atlas = modes_tex
+		atlas.region = Rect2(32, 0, 16, 16)
+		mode_icon_rect.texture = atlas
+		mode_icon_rect.custom_minimum_size = Vector2(16, 16)
+		mode_icon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		mode_icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		header.add_child(mode_icon_rect)
 
 	mode_badge = Label.new()
 	mode_badge.text = "OFFLINE FALLBACK"
@@ -147,6 +169,7 @@ func _build_ui() -> void:
 
 	btn_api_settings = Button.new()
 	btn_api_settings.text = "⚙ API Key"
+	_style_button(btn_api_settings, Color(0.18, 0.16, 0.30, 0.95), Color(0.55, 0.48, 0.88, 0.9), Color(0.26, 0.22, 0.42, 1.0))
 	btn_api_settings.pressed.connect(func(): api_settings_box.visible = not api_settings_box.visible)
 	header.add_child(btn_api_settings)
 
@@ -190,6 +213,7 @@ func _build_ui() -> void:
 
 	var btn_save_api := Button.new()
 	btn_save_api.text = "Simpan API Key"
+	_style_button(btn_save_api, Color(0.10, 0.36, 0.52, 0.98), Color(0.35, 0.85, 1.0, 0.95), Color(0.15, 0.48, 0.68, 1.0))
 	btn_save_api.pressed.connect(_on_save_api_pressed)
 	api_settings_box.add_child(btn_save_api)
 
@@ -236,6 +260,9 @@ func _build_ui() -> void:
 		b.text = t_name
 		b.toggle_mode = true
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 28)
+		b.add_theme_font_size_override("font_size", 11)
+		_style_target_button(b, false)
 		b.pressed.connect(func(): _select_target(t_name))
 		target_row.add_child(b)
 		target_buttons[t_name] = b
@@ -260,7 +287,9 @@ func _build_ui() -> void:
 		var pb := Button.new()
 		pb.text = p["label"]
 		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.custom_minimum_size = Vector2(0, 24)
 		pb.add_theme_font_size_override("font_size", 10)
+		_style_button(pb, Color(0.14, 0.17, 0.28, 0.95), Color(0.42, 0.52, 0.85, 0.85), Color(0.22, 0.27, 0.44, 1.0), Color(0.88, 0.93, 1.0))
 		pb.pressed.connect(func():
 			_select_target(p["target"])
 			note_input.text = p["text"]
@@ -272,6 +301,13 @@ func _build_ui() -> void:
 	note_input.custom_minimum_size = Vector2(510, 74)
 	note_input.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	note_input.placeholder_text = "Tulis catatan bahasa alami untuk Ally (misal: 'Cegat kurir di jalur timur, hindari jembatan tengah saat bahaya')..."
+	var ni_sb := StyleBoxFlat.new()
+	ni_sb.bg_color = Color(0.05, 0.07, 0.11, 0.98)
+	ni_sb.border_color = Color(0.28, 0.55, 0.72, 0.85)
+	ni_sb.set_border_width_all(1)
+	ni_sb.set_corner_radius_all(5)
+	ni_sb.set_content_margin_all(8)
+	note_input.add_theme_stylebox_override("normal", ni_sb)
 	vbox.add_child(note_input)
 
 	# --- Cooldown & Action Buttons ---
@@ -288,13 +324,75 @@ func _build_ui() -> void:
 	btn_send = Button.new()
 	btn_send.text = "Kirim Catatan ke LLM"
 	btn_send.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_send.custom_minimum_size = Vector2(0, 32)
+	btn_send.add_theme_font_size_override("font_size", 12)
+	_style_button(btn_send, Color(0.06, 0.44, 0.32, 0.98), Color(0.25, 0.95, 0.65, 1.0), Color(0.10, 0.56, 0.40, 1.0), Color(0.95, 1.0, 0.98))
 	btn_send.pressed.connect(_on_send_pressed)
 	btn_row.add_child(btn_send)
 
 	btn_close_or_skip = Button.new()
 	btn_close_or_skip.text = "Tutup [ESC]"
+	btn_close_or_skip.custom_minimum_size = Vector2(150, 32)
+	btn_close_or_skip.add_theme_font_size_override("font_size", 11)
+	_style_button(btn_close_or_skip, Color(0.28, 0.13, 0.16, 0.95), Color(0.80, 0.38, 0.42, 0.90), Color(0.40, 0.18, 0.22, 1.0), Color(1.0, 0.90, 0.92))
 	btn_close_or_skip.pressed.connect(close_panel)
 	btn_row.add_child(btn_close_or_skip)
+
+func _style_button(
+	btn: Button,
+	bg_col: Color,
+	border_col: Color,
+	hover_col: Color,
+	font_col: Color = Color(0.95, 0.97, 1.0)
+) -> void:
+	var n_sb := StyleBoxFlat.new()
+	n_sb.bg_color = bg_col
+	n_sb.border_color = border_col
+	n_sb.set_border_width_all(1)
+	n_sb.set_corner_radius_all(5)
+	n_sb.set_content_margin_all(5)
+	btn.add_theme_stylebox_override("normal", n_sb)
+
+	var h_sb := n_sb.duplicate()
+	h_sb.bg_color = hover_col
+	h_sb.border_color = border_col.lightened(0.2)
+	btn.add_theme_stylebox_override("hover", h_sb)
+
+	var p_sb := n_sb.duplicate()
+	p_sb.bg_color = bg_col.darkened(0.15)
+	btn.add_theme_stylebox_override("pressed", p_sb)
+
+	var d_sb := n_sb.duplicate()
+	d_sb.bg_color = Color(0.16, 0.18, 0.22, 0.75)
+	d_sb.border_color = Color(0.30, 0.34, 0.40, 0.5)
+	btn.add_theme_stylebox_override("disabled", d_sb)
+
+	btn.add_theme_color_override("font_color", font_col)
+	btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0))
+	btn.add_theme_color_override("font_disabled_color", Color(0.55, 0.60, 0.68))
+
+func _style_target_button(btn: Button, is_selected: bool) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.set_corner_radius_all(5)
+	sb.set_content_margin_all(5)
+	if is_selected:
+		sb.bg_color = Color(0.08, 0.42, 0.58, 1.0)
+		sb.border_color = Color(0.35, 0.95, 1.0, 1.0)
+		sb.set_border_width_all(2)
+		btn.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
+		btn.add_theme_color_override("font_pressed_color", Color(1.0, 1.0, 1.0))
+	else:
+		sb.bg_color = Color(0.12, 0.16, 0.24, 0.95)
+		sb.border_color = Color(0.32, 0.42, 0.58, 0.80)
+		sb.set_border_width_all(1)
+		btn.add_theme_color_override("font_color", Color(0.75, 0.84, 0.94))
+		btn.add_theme_color_override("font_pressed_color", Color(1.0, 1.0, 1.0))
+
+	btn.add_theme_stylebox_override("normal", sb)
+	btn.add_theme_stylebox_override("pressed", sb)
+	var h_sb := sb.duplicate()
+	h_sb.bg_color = Color(0.18, 0.30, 0.44, 0.98) if not is_selected else Color(0.12, 0.50, 0.68, 1.0)
+	btn.add_theme_stylebox_override("hover", h_sb)
 
 func _select_target(t_name: String) -> void:
 	selected_target = t_name
@@ -303,7 +401,9 @@ func _select_target(t_name: String) -> void:
 func _refresh_target_buttons() -> void:
 	for k in target_buttons.keys():
 		var b: Button = target_buttons[k]
-		b.button_pressed = (k == selected_target)
+		var active: bool = (str(k) == selected_target)
+		b.button_pressed = active
+		_style_target_button(b, active)
 
 func _refresh_ally_status_strip() -> void:
 	for a in allies_ref:
@@ -312,7 +412,10 @@ func _refresh_ally_status_strip() -> void:
 		var lbl: Label = ally_status_labels.get(a.agent_id)
 		if lbl == null:
 			continue
-		if a.is_recovering:
+		if not a.is_deployed:
+			lbl.text = "%s: BELUM SPAWN" % a.agent_id
+			lbl.add_theme_color_override("font_color", Color(0.58, 0.68, 0.80))
+		elif a.is_recovering:
 			lbl.text = "%s: RECOVERING %ds" % [a.agent_id, ceili(maxf(0.0, a.respawn_timer))]
 			lbl.add_theme_color_override("font_color", Color(1.0, 0.45, 0.35))
 		else:
@@ -379,12 +482,20 @@ func _on_llm_mode_changed(mode_label_str: String) -> void:
 	if not mode_badge:
 		return
 	mode_badge.text = mode_label_str
+	var badge_col_idx := 2
 	if mode_label_str == "LIVE GEMINI":
 		mode_badge.add_theme_color_override("font_color", Color(0.35, 1.0, 0.55))
+		badge_col_idx = 0
 	elif mode_label_str == "LIVE GROQ":
 		mode_badge.add_theme_color_override("font_color", Color(0.35, 0.90, 1.0))
+		badge_col_idx = 1
 	else:
 		mode_badge.add_theme_color_override("font_color", Color(1.0, 0.72, 0.25))
+		badge_col_idx = 2
+
+	if is_instance_valid(mode_icon_rect) and mode_icon_rect.texture is AtlasTexture:
+		var atlas := mode_icon_rect.texture as AtlasTexture
+		atlas.region = Rect2(badge_col_idx * 16, 0, 16, 16)
 
 func _on_llm_command_completed(_target: String, _success: bool, _mode_used: String) -> void:
 	_refresh_ally_status_strip()

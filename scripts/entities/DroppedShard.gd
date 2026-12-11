@@ -11,15 +11,17 @@ var grid_manager: GridManager = null
 var grid_pos: Vector2i = Vector2i.ZERO
 var element_type: String = "Flame"
 var is_collected: bool = false
+var is_shattered: bool = false
 
 var sprite: Sprite2D
 var shadow: Sprite2D
 var float_time: float = 0.0
 
-func initialize(gm: GridManager, pos: Vector2i, elem: String) -> void:
+func initialize(gm: GridManager, pos: Vector2i, elem: String, shattered: bool = false) -> void:
 	grid_manager = gm
 	grid_pos = pos
 	element_type = elem
+	is_shattered = shattered
 	z_index = 6
 
 	if grid_manager:
@@ -47,9 +49,30 @@ func _setup_visuals() -> void:
 	var shard_tex: Texture2D = null
 	var is_spinning_sheet: bool = false
 	var shard_row: int = 0
+	var broken_col: int = 0
 
-	var spinning_sheet = load("res://assets/sprites/map/obstacles/shards_spinning_sheet.png")
-	if spinning_sheet:
+	if is_shattered:
+		var broken_sheet = load("res://assets/sprites/map/obstacles/shards_broken_sheet.png")
+		if broken_sheet:
+			shard_tex = broken_sheet
+			match element_type.to_lower():
+				"shadow", "void":
+					broken_col = 1
+				"blood", "earth", "sanguine":
+					broken_col = 2
+				_:
+					broken_col = 0
+
+	var spinning_sheet = load("res://assets/sprites/map/obstacles/shards_spinning_sheet.png") if shard_tex == null else null
+	if shard_tex != null and is_shattered:
+		sprite.texture = shard_tex
+		sprite.region_enabled = true
+		sprite.region_rect = Rect2(broken_col * 32, 0, 32, 32)
+		sprite.scale = Vector2(0.95, 0.95)
+		sprite.position.y = 2.0
+		add_child(sprite)
+		return
+	elif spinning_sheet:
 		shard_tex = spinning_sheet
 		is_spinning_sheet = true
 		match element_type.to_lower():
@@ -94,6 +117,10 @@ func _process(delta: float) -> void:
 	if is_collected:
 		return
 	float_time += delta * 4.0
+	if is_shattered:
+		if sprite:
+			sprite.position.y = 2.0 + sin(float_time * 0.8) * 1.0
+		return
 	if sprite:
 		sprite.position.y = -6.0 + sin(float_time) * 4.0
 		if sprite.region_enabled:
