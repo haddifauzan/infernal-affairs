@@ -377,11 +377,13 @@ func _find_best_minion_to_intercept() -> Node2D:
 			continue
 
 		var dist: float = float(abs(grid_pos.x - m.grid_pos.x) + abs(grid_pos.y - m.grid_pos.y))
-		# Prioritize couriers near the explicitly instructed zone so Ally guards that sector
+		# Keep Ally anchored to its explicitly assigned sector (e.g., detour_east)
 		var zone_penalty: float = 0.0
 		if explicit_zone_assigned:
 			var z_pos := _get_zone_pos(current_target_zone)
 			var dist_to_zone: float = float(abs(m.grid_pos.x - z_pos.x) + abs(m.grid_pos.y - z_pos.y))
+			if dist_to_zone > 16.0:
+				continue
 			zone_penalty = dist_to_zone * 1.5
 		# Prefer minions actually carrying a shard
 		var carrying_bonus: float = -15.0 if ("carried_element" in m and m.carried_element != "") else 0.0
@@ -620,10 +622,13 @@ func _get_zone_pos(zone_name: String) -> Vector2i:
 	return sanctuary_pos
 
 func _get_safe_player_or_sanctuary_pos() -> Vector2i:
-	if is_instance_valid(player) and ("grid_pos" in player):
-		var p_pos: Vector2i = player.grid_pos
-		if p_pos.y > 34:
-			return p_pos
+	# Only follow Player's live position if Player explicitly asked to follow/escort
+	var low_note := active_note.to_lower()
+	if low_note.find("ikut") != -1 or low_note.find("follow") != -1 or low_note.find("kawal") != -1:
+		if is_instance_valid(player) and ("grid_pos" in player):
+			var p_pos: Vector2i = player.grid_pos
+			if p_pos.y > 34:
+				return p_pos
 	return sanctuary_pos
 
 func _setup_animations() -> void:

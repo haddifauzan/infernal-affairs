@@ -17,7 +17,7 @@ signal api_config_updated()
 const USER_CFG_PATH: String = "user://llm_config.cfg"
 const LOCAL_JSON_PATH: String = "res://llm_config.json"
 
-const GEMINI_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+const GEMINI_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-26b-a4b-it:generateContent"
 const GEMINI_MODELS_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1beta/models"
 const GROQ_ENDPOINT: String = "https://api.groq.com/openai/v1/chat/completions"
 const GROQ_MODELS_ENDPOINT: String = "https://api.groq.com/openai/v1/models"
@@ -290,7 +290,7 @@ func _send_groq_request(prompt: String) -> void:
 		"Authorization: Bearer %s" % groq_api_key
 	]
 	var body := {
-		"model": "llama-3.3-70b-versatile",
+		"model": "openai/gpt-oss-20b",
 		"temperature": 0.2,
 		"response_format": {"type": "json_object"},
 		"messages": [
@@ -420,9 +420,32 @@ func _execute_offline_fallback() -> void:
 	var note := str(_pending_ctx.get("note", ""))
 
 	if target == "All":
+		var low := note.to_lower()
 		var world := mcp_bridge.resources_read("arena://world_state") if mcp_bridge else {}
 		var w_active: bool = int(world.get("bridge_mid_hazard", {}).get("W", 0)) == 1
 		var filter := "avoid_bridge_when_warning" if w_active else "nearest"
+
+		# If Player gave a single explicit direction for All (e.g., "ke arah timur" or "ke arah barat")
+		var has_east := (low.find("timur") != -1 or low.find("east") != -1)
+		var has_west := (low.find("barat") != -1 or low.find("west") != -1)
+		if has_east != has_west:
+			var target_z := "detour_east" if has_east else "detour_west"
+			var dir_assignments: Array = []
+			for aid in ["Ally-1", "Ally-2", "Ally-3"]:
+				dir_assignments.append({
+					"agent_id": aid,
+					"reasoning_steps": [
+						"Step 1 (Intent): Perintah All menuju %s." % target_z,
+						"Step 2 (Percept): bridge_mid W=%d, hindari jembatan tengah jika berbahaya." % (1 if w_active else 0),
+						"Step 3 (Self-Critique): Bergerak ke %s sesuai instruksi Player." % target_z
+					],
+					"mcp_tool": "move_to_zone",
+					"arguments": {"zone_name": target_z},
+					"board_message": "Saya (%s) bergerak menuju sektor %s." % [aid, target_z]
+				})
+			_process_llm_decision({"assignments": dir_assignments}, "OFFLINE FALLBACK")
+			return
+
 		var assignments := [
 			{
 				"agent_id": "Ally-1",
@@ -501,7 +524,7 @@ func _offline_parse_single_note(agent_id: String, note: String) -> Dictionary:
 		tool = "patrol_and_scout"
 		args = {"zone_name": zone}
 		msg = "Berpatroli & memantau bahaya di %s." % zone
-	elif low.find("pergi") != -1 or low.find("pindah") != -1:
+	elif low.find("pergi") != -1 or low.find("pindah") != -1 or low.find("menuju") != -1 or (low.find("ke ") != -1 and low.find("cegat") == -1 and low.find("tangkap") == -1 and low.find("serang") == -1):
 		tool = "move_to_zone"
 		args = {"zone_name": zone}
 		msg = "Bergerak menuju %s." % zone
@@ -568,6 +591,11 @@ func _build_system_and_user_prompt(target: String, note: String, guardrail_err: 
 CATATAN PLAYER UNTUK %s: "%s"
 %s
 %s
+ATURAN KEPUTUSAN PENTING:
+- Jika catatan Player menyebut arah/zona (misal "ke timur", "ke arah timur", "jaga barat", "ke altar"), WAJIB gunakan move_to_zone atau patrol_and_scout dengan arguments.zone_name yang tepat (timur="detour_east", barat="detour_west", tengah="bridge_mid", gerbang="guard_post", ignis="altar_ignis", abyssal="altar_abyssal", sanguine="altar_sanguine").
+- Prioritaskan perintah arah/zona terbaru dari Player di atas SOP lainnya! Jangan pernah menggantinya dengan retreat_to_player saat Player menyuruh ke barat/timur/zona tertentu.
+- retreat_to_player HANYA boleh dipakai jika Player eksplisit menyuruh mundur/pulang/ikuti.
+- Jika target adalah 'All' dan Player memberi perintah arah tertentu (misal "ke arah timur"), arahkan semua Ally (Ally-1, Ally-2, Ally-3) ke zona tersebut.
 
 MCP RESOURCE arena://world_state:
 %s
@@ -605,6 +633,15 @@ func _extract_json_dict(raw: String) -> Dictionary:
 	var parsed = JSON.parse_string(txt)
 	if parsed is Dictionary:
 		return parsed
+
+	# Fallback: extract outermost JSON object if model emitted extra text
+	var first_brace := txt.find("{")
+	var last_brace := txt.rfind("}")
+	if first_brace != -1 and last_brace > first_brace:
+		var sliced := txt.substr(first_brace, last_brace - first_brace + 1)
+		var parsed2 = JSON.parse_string(sliced)
+		if parsed2 is Dictionary:
+			return parsed2
 	return {}
 
 func _push_cot_history(entry: Dictionary) -> void:
