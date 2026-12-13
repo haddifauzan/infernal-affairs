@@ -7,6 +7,7 @@ flowchart TD
         L --> R["MCPGameBridge.gd\nresources_read(): world_state,\nmessage_board, task_ledger"]
         M --> P["3-Layer Failover LLM\nGemma 4 (Gemini API) -> Groq (openai/gpt-oss-20b) -> Offline"]
         R --> P
+        CFG["llm_config.json / user://llm_config.cfg\n(API Key Lokal)"] -.-> P
     end
 
     P -->|"Output JSON: CoT + mcp_tool + arguments"| G["3. Pre-Action Guardrails\n(scripts/core/MCPGameBridge.gd)\ntools_call()"]
@@ -15,7 +16,7 @@ flowchart TD
     G -->|"OK (Lolos Validasi)"| A
 
     subgraph MAS_Exec["4. Eksekusi 60 FPS & Koordinasi (Modul 11)"]
-        A["AllyAgent.gd\napply_mcp_command() & deploy_if_needed()"] --> AS["AStar.gd (AStarSearch)\nGerak lokal 60 FPS ke zona/target"]
+        A["AllyAgent.gd + scenes/AllyAgent.tscn\napply_mcp_command() & deploy_if_needed()"] --> AS["AStar.gd (AStarSearch)\nGerak lokal 60 FPS ke zona/target"]
         A <-->|"claim_task(), [WARN], [HANDOFF]"| MB["AgentMessageBoard.gd\nTask Ledger & Shared Message Board"]
         A -->|"Skirmish -25 HP / Shard +15 HP"| W["Overworld: Minion.gd & DroppedShard.gd"]
     end
