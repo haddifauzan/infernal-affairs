@@ -1,0 +1,25 @@
+%% Alur Kerja Program Tahap 5 - Infernal Affairs (LLM-Powered Multi-Agent System)
+flowchart TD
+    U["1. Player Input\n(scripts/UI/CommandNoteHUD.gd)\nBuka [T] -> Auto-Pause -> Pilih Ally-1..3 / All"] --> L
+
+    subgraph LLM_Loop["2. Otak & Memori Agen (Modul 10)"]
+        L["LLMAgentController.gd\nsubmit_player_note()"] --> M["AgentMemory.gd\n4-Tier Memory + Mini-RAG"]
+        L --> R["MCPGameBridge.gd\nresources_read(): world_state,\nmessage_board, task_ledger"]
+        M --> P["3-Layer Failover LLM\nGemma 4 (Gemini API) -> Groq (openai/gpt-oss-20b) -> Offline"]
+        R --> P
+    end
+
+    P -->|"Output JSON: CoT + mcp_tool + arguments"| G["3. Pre-Action Guardrails\n(scripts/core/MCPGameBridge.gd)\ntools_call()"]
+
+    G -->|"BLOCKED (Tool/Zona Ilegal)\nMaks 1x In-Loop Retry"| P
+    G -->|"OK (Lolos Validasi)"| A
+
+    subgraph MAS_Exec["4. Eksekusi 60 FPS & Koordinasi (Modul 11)"]
+        A["AllyAgent.gd\napply_mcp_command() & deploy_if_needed()"] --> AS["AStar.gd (AStarSearch)\nGerak lokal 60 FPS ke zona/target"]
+        A <-->|"claim_task(), [WARN], [HANDOFF]"| MB["AgentMessageBoard.gd\nTask Ledger & Shared Message Board"]
+        A -->|"Skirmish -25 HP / Shard +15 HP"| W["Overworld: Minion.gd & DroppedShard.gd"]
+    end
+
+    L -.->|"Log CoT"| HUD["MASDebugHUD.gd [N]\nTransparansi CoT, MCP, Memory, & Board"]
+    G -.->|"Log MCP"| HUD
+    MB -.->|"Log Ledger & Pesan"| HUD
