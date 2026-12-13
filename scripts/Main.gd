@@ -680,7 +680,7 @@ func _build_mdp_hud() -> void:
 	mdp_debug_hud = MDPDebugHUDScript.new() as MDPDebugHUD
 	mdp_debug_hud.name = "MDPDebugHUD"
 	mdp_debug_hud.process_mode = Node.PROCESS_MODE_ALWAYS
-	mdp_debug_hud.visible = true  # Aktif saat game baru dimulai
+	mdp_debug_hud.visible = false  # Tahap 4 disembunyikan di awal (tekan [M] untuk membuka)
 	mdp_debug_hud.force_warning_toggled.connect(func(active: bool):
 		if is_instance_valid(hazard_manager):
 			hazard_manager.force_warning_active = active
@@ -753,6 +753,34 @@ func _setup_tahap5_mas_and_llm() -> void:
 			if is_instance_valid(message_board):
 				message_board.post_message("SYSTEM", detail, AgentMessageBoard.MsgType.WARN)
 	)
+	llm_controller.command_started.connect(func(target: String, mode_lbl: String):
+		_show_floating_alert("⏳ Mengirim perintah ke %s (%s)..." % [target, mode_lbl], Color(0.45, 0.88, 1.0))
+	)
+	llm_controller.command_completed.connect(func(target: String, success: bool, mode_used: String):
+		if success:
+			var warn_failover := ""
+			if llm_controller.last_error_reason != "" and mode_used != "LIVE GEMINI":
+				warn_failover = " [Fallback: %s]" % llm_controller.last_error_reason.substr(0, 60)
+			_show_floating_alert("✓ %s aktif (%s)!%s" % [target, mode_used, warn_failover], Color(0.35, 1.0, 0.65))
+		else:
+			var err_txt := llm_controller.last_error_reason if llm_controller.last_error_reason != "" else "Eksekusi tool ditolak / tidak valid."
+			_show_floating_alert("✖ GAGAL kirim perintah (%s): %s" % [target, err_txt], Color(1.0, 0.30, 0.30))
+			push_warning("[Tahap 5] Perintah gagal (%s / %s): %s" % [target, mode_used, err_txt])
+		if is_instance_valid(mas_debug_hud) and mas_debug_hud.visible:
+			mas_debug_hud.refresh_display()
+	)
+	llm_controller.command_failed.connect(func(target: String, reason: String):
+		_show_floating_alert("✖ GAGAL (%s): %s" % [target, reason], Color(1.0, 0.28, 0.28))
+		push_warning("[Tahap 5] command_failed (%s): %s" % [target, reason])
+		if is_instance_valid(message_board):
+			message_board.post_message("SYSTEM", "GAGAL (%s): %s" % [target, reason], AgentMessageBoard.MsgType.WARN)
+		if is_instance_valid(command_note_hud) and command_note_hud.visible:
+			command_note_hud.show_error_alert(reason)
+	)
+	mcp_bridge.guardrail_blocked.connect(func(agent_id: String, tool_name: String, reason: String):
+		_show_floating_alert("🛡 GUARDRAIL BLOKIR (%s - %s): %s" % [agent_id, tool_name, reason], Color(1.0, 0.50, 0.20))
+		push_warning("[MCP Guardrail] %s (%s): %s" % [agent_id, tool_name, reason])
+	)
 
 	# Command Note HUD (Briefing Awal + Live Re-Command)
 	command_note_hud = CommandNoteHUDScript.new() as CommandNoteHUD
@@ -763,15 +791,12 @@ func _setup_tahap5_mas_and_llm() -> void:
 	$CanvasLayer.add_child(command_note_hud)
 	command_note_hud.initialize(llm_controller, spawned_allies)
 
-	# Center CommandNoteHUD cleanly above bottom HUD bar
+	# MAS Debug HUD (Toggle with [N]) — tampil di kanan atas sejak awal agar keputusan Ally langsung terlihat
 	var vp_size := get_viewport_rect().size
-	command_note_hud.position = Vector2(maxf(16.0, (vp_size.x - 540.0) * 0.5), maxf(18.0, (vp_size.y - 410.0) * 0.25))
-
-	# MAS Debug HUD (Toggle with [N]) — positioned top-left without overlapping bottom Player HUD
 	mas_debug_hud = MASDebugHUDScript.new() as MASDebugHUD
 	mas_debug_hud.name = "MASDebugHUD"
-	mas_debug_hud.visible = false
-	mas_debug_hud.position = Vector2(16.0, 58.0)
+	mas_debug_hud.visible = true
+	mas_debug_hud.position = Vector2(maxf(16.0, vp_size.x - 456.0), 65.0)
 	$CanvasLayer.add_child(mas_debug_hud)
 	mas_debug_hud.initialize(message_board, mcp_bridge, llm_controller)
 
@@ -781,6 +806,7 @@ func _setup_tahap5_mas_and_llm() -> void:
 	if is_instance_valid(hud_hidden_bar):
 		hud_hidden_bar.move_to_front()
 	command_note_hud.move_to_front()
+	call_deferred("_reposition_hud_panels")
 
 	# Open Briefing Awal automatically on game start (auto-pauses cleanly)
 	command_note_hud.call_deferred("open_initial_briefing")
@@ -2250,7 +2276,11 @@ func _reposition_hud_panels() -> void:
 		hud_hidden_bar.position = Vector2(16.0, maxf(16.0, vp_size.y - 32.0 - 16.0))
 
 	if is_instance_valid(command_note_hud):
-		command_note_hud.position = Vector2(maxf(16.0, (vp_size.x - 540.0) * 0.5), maxf(18.0, (vp_size.y - 410.0) * 0.25))
+		command_note_hud._recenter_in_viewport()
+
+	if is_instance_valid(mas_debug_hud):
+		var mas_w: float = maxf(440.0, mas_debug_hud.size.x)
+		mas_debug_hud.position = Vector2(maxf(16.0, vp_size.x - mas_w - 16.0), 65.0)
 
 	if is_instance_valid(debug_panel):
 		var dbg_w: float = 340.0

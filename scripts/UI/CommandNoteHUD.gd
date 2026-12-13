@@ -43,14 +43,20 @@ var ally_status_labels: Dictionary = {}
 var target_buttons: Dictionary = {}
 var note_input: TextEdit
 var cooldown_label: Label
+var error_alert_label: Label
 var btn_send: Button
 var btn_close_or_skip: Button
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	custom_minimum_size = Vector2(540, 400)
+	anchor_left = 0.0
+	anchor_top = 0.0
+	anchor_right = 0.0
+	anchor_bottom = 0.0
+	custom_minimum_size = Vector2(560, 0)
 	_setup_panel_style()
 	_build_ui()
+	call_deferred("_recenter_in_viewport")
 
 func initialize(controller: LLMAgentController, allies: Array) -> void:
 	llm_controller = controller
@@ -72,23 +78,46 @@ func open_initial_briefing() -> void:
 	is_initial_briefing = true
 	selected_target = "Ally-1"
 	_refresh_target_buttons()
+	if error_alert_label:
+		error_alert_label.visible = false
 	title_label.text = "✦ BRIEFING AWAL ALLY SQUAD (TAHAP 5) ✦"
 	btn_send.text = "Spawn & Kirim Perintah"
 	btn_close_or_skip.text = "Lewati (Belum Spawn)"
 	note_input.text = "Cegat kurir pembawa kristal di jalur barat secara aman, hindari jembatan tengah saat bahaya."
 	visible = true
 	pause_state_requested.emit(true)
+	call_deferred("_recenter_in_viewport")
 	note_input.grab_focus()
 
 func open_live_command() -> void:
 	is_initial_briefing = false
 	_refresh_target_buttons()
+	if error_alert_label:
+		error_alert_label.visible = false
 	title_label.text = "✦ LIVE RE-COMMAND (CATATAN TAKTIS ALLY) ✦"
 	btn_send.text = "Kirim Catatan ke LLM"
 	btn_close_or_skip.text = "Tutup [ESC]"
 	visible = true
 	pause_state_requested.emit(true)
+	if llm_controller and llm_controller.connection_state == "DISCONNECTED" and (llm_controller.gemini_api_key != "" or llm_controller.groq_api_key != ""):
+		llm_controller.test_api_connection()
+	call_deferred("_recenter_in_viewport")
 	note_input.grab_focus()
+
+func _recenter_in_viewport() -> void:
+	custom_minimum_size = Vector2(560, 0)
+	reset_size()
+	var vp := get_viewport()
+	if not vp:
+		return
+	var vp_size := vp.get_visible_rect().size
+	var panel_size := size
+	if panel_size.x < 100.0:
+		panel_size = get_combined_minimum_size()
+	position = Vector2(
+		maxf(16.0, (vp_size.x - panel_size.x) * 0.5),
+		maxf(16.0, (vp_size.y - panel_size.y) * 0.5)
+	)
 
 func close_panel() -> void:
 	visible = false
@@ -177,10 +206,10 @@ func _build_ui() -> void:
 	header.add_child(mode_badge)
 
 	btn_test_conn = Button.new()
-	btn_test_conn.text = "🔌 Tes"
-	btn_test_conn.tooltip_text = "Tes koneksi Gemini / Groq API"
-	btn_test_conn.add_theme_font_size_override("font_size", 10)
-	_style_button(btn_test_conn, Color(0.12, 0.24, 0.34, 0.95), Color(0.32, 0.72, 0.92, 0.88), Color(0.18, 0.34, 0.48, 1.0))
+	btn_test_conn.text = "↻ Cek API"
+	btn_test_conn.tooltip_text = "Cek koneksi Gemini / Groq API"
+	btn_test_conn.add_theme_font_size_override("font_size", 11)
+	_style_button(btn_test_conn, Color(0.12, 0.28, 0.42, 0.98), Color(0.35, 0.80, 1.0, 0.92), Color(0.18, 0.40, 0.58, 1.0), Color(0.95, 0.99, 1.0))
 	btn_test_conn.pressed.connect(func():
 		if llm_controller:
 			llm_controller.test_api_connection()
@@ -190,7 +219,10 @@ func _build_ui() -> void:
 	btn_api_settings = Button.new()
 	btn_api_settings.text = "⚙ API Key"
 	_style_button(btn_api_settings, Color(0.18, 0.16, 0.30, 0.95), Color(0.55, 0.48, 0.88, 0.9), Color(0.26, 0.22, 0.42, 1.0))
-	btn_api_settings.pressed.connect(func(): api_settings_box.visible = not api_settings_box.visible)
+	btn_api_settings.pressed.connect(func():
+		api_settings_box.visible = not api_settings_box.visible
+		call_deferred("_recenter_in_viewport")
+	)
 	header.add_child(btn_api_settings)
 
 	# --- Connection Status Banner (Shows OFFLINE / DISCONNECTED / CONNECTED clearly) ---
@@ -339,7 +371,7 @@ func _build_ui() -> void:
 
 	# --- Natural Language Input ---
 	note_input = TextEdit.new()
-	note_input.custom_minimum_size = Vector2(510, 74)
+	note_input.custom_minimum_size = Vector2(520, 62)
 	note_input.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	note_input.placeholder_text = "Tulis catatan bahasa alami untuk Ally (misal: 'Cegat kurir di jalur timur, hindari jembatan tengah saat bahaya')..."
 	var ni_sb := StyleBoxFlat.new()
@@ -351,12 +383,19 @@ func _build_ui() -> void:
 	note_input.add_theme_stylebox_override("normal", ni_sb)
 	vbox.add_child(note_input)
 
-	# --- Cooldown & Action Buttons ---
+	# --- Cooldown & Error Alert & Action Buttons ---
 	cooldown_label = Label.new()
 	cooldown_label.text = "Siap menerima perintah (Cooldown: 15s per agen saat live)."
 	cooldown_label.add_theme_font_size_override("font_size", 10)
 	cooldown_label.add_theme_color_override("font_color", Color(0.4, 1.0, 0.65))
 	vbox.add_child(cooldown_label)
+
+	error_alert_label = Label.new()
+	error_alert_label.visible = false
+	error_alert_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	error_alert_label.add_theme_font_size_override("font_size", 10)
+	error_alert_label.add_theme_color_override("font_color", Color(1.0, 0.42, 0.42))
+	vbox.add_child(error_alert_label)
 
 	var btn_row := HBoxContainer.new()
 	btn_row.add_theme_constant_override("separation", 8)
@@ -497,6 +536,16 @@ func _get_target_cooldown(target: String) -> float:
 	return float(agent_cooldowns.get(target, 0.0))
 
 func _on_send_pressed() -> void:
+	if llm_controller == null:
+		show_error_alert("GAGAL: LLMAgentController tidak ditemukan (null)!")
+		return
+	if llm_controller.is_busy:
+		show_error_alert("GAGAL: Request LLM sebelumnya masih berjalan, tunggu sebentar.")
+		return
+
+	if error_alert_label:
+		error_alert_label.visible = false
+
 	var txt := note_input.text.strip_edges()
 	if txt == "":
 		txt = "Patroli dan cegat kurir di jalur aman."
@@ -509,15 +558,21 @@ func _on_send_pressed() -> void:
 			agent_cooldowns[selected_target] = COMMAND_COOLDOWN_SEC
 
 	command_submitted.emit(selected_target, txt)
-	if llm_controller:
-		llm_controller.submit_player_note(selected_target, txt)
+	llm_controller.submit_player_note(selected_target, txt)
 
 	close_panel()
+
+func show_error_alert(msg: String) -> void:
+	if error_alert_label:
+		error_alert_label.text = "✖ " + msg
+		error_alert_label.visible = true
+		call_deferred("_recenter_in_viewport")
 
 func _on_save_api_pressed() -> void:
 	if llm_controller:
 		llm_controller.save_api_keys_to_user_cfg(gemini_input.text, groq_input.text)
 	api_settings_box.visible = false
+	call_deferred("_recenter_in_viewport")
 
 func _on_connection_status_updated(mode_label_str: String, status_state: String, detail_text: String) -> void:
 	_on_llm_mode_changed(mode_label_str)

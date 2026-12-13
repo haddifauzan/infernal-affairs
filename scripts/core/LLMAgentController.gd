@@ -5,13 +5,15 @@ extends Node
 ## LLM Agent Loop for Tahap 5 (Modul 10):
 ##   - Chain-of-Thought (CoT) + Self-Critique JSON Output
 ##   - In-Loop Verification (max 1x retry on MCP Guardrail error)
-##   - 3-Layer Failover: Gemini (gemini-2.5-flash) -> Groq (llama-3.3-70b-versatile) -> Offline Fallback
+##   - 3-Layer Failover: Gemini API (gemma-4-26b-a4b-it) -> Groq (openai/gpt-oss-20b) -> Offline Fallback
 ##   - Supports Single Agent ("Ally-1/2/3") & 1x Orchestrator ("All")
 
 signal mode_changed(mode_label: String)
 signal connection_status_updated(mode_label: String, status_state: String, detail_text: String)
 signal reasoning_updated(agent_id: String, cot_entry: Dictionary)
+signal command_started(target: String, provider_label: String)
 signal command_completed(target: String, success: bool, mode_used: String)
+signal command_failed(target: String, reason: String)
 signal api_config_updated()
 
 const USER_CFG_PATH: String = "user://llm_config.cfg"
@@ -21,7 +23,7 @@ const GEMINI_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1bet
 const GEMINI_MODELS_ENDPOINT: String = "https://generativelanguage.googleapis.com/v1beta/models"
 const GROQ_ENDPOINT: String = "https://api.groq.com/openai/v1/chat/completions"
 const GROQ_MODELS_ENDPOINT: String = "https://api.groq.com/openai/v1/models"
-const HTTP_TIMEOUT_SEC: float = 12.0
+const HTTP_TIMEOUT_SEC: float = 24.0
 const PING_TIMEOUT_SEC: float = 6.0
 
 var memory: AgentMemory = AgentMemory.new()
@@ -160,10 +162,10 @@ func _on_ping_request_completed(result: int, response_code: int, _headers: Packe
 		is_testing_connection = false
 		last_error_reason = ""
 		if _current_ping_provider == "gemini":
-			_set_connection_status("LIVE GEMINI", "CONNECTED", "Terhubung ke Gemini API (gemini-2.5-flash) — Siap digunakan.")
+			_set_connection_status("LIVE GEMINI", "CONNECTED", "Terhubung ke Gemini API (gemma-4-26b-a4b-it) — Siap digunakan.")
 		else:
 			var note_extra := " (%s)" % "; ".join(_ping_errors) if not _ping_errors.is_empty() else ""
-			_set_connection_status("LIVE GROQ", "CONNECTED", "Terhubung via Groq API%s — Siap digunakan." % note_extra)
+			_set_connection_status("LIVE GROQ", "CONNECTED", "Terhubung via Groq API (openai/gpt-oss-20b)%s — Siap digunakan." % note_extra)
 		return
 
 	var reason := _describe_http_failure(result, response_code)
@@ -179,6 +181,8 @@ func _describe_http_failure(result: int, response_code: int) -> String:
 		return "API Key tidak valid / ditolak (HTTP %d)" % response_code
 	if response_code == 429:
 		return "Kuota / Rate limit habis (HTTP 429)"
+	if response_code == 503 or response_code == 500:
+		return "Server model sedang sibuk (HTTP %d)" % response_code
 	return "Error HTTP %d" % response_code
 
 func save_api_keys_to_user_cfg(gem_key: String, grq_key: String) -> void:
@@ -209,6 +213,10 @@ func get_active_mode_label() -> String:
 # -------------------------------------------------------------
 func submit_player_note(target: String, note_text: String) -> void:
 	if is_busy:
+		var busy_msg := "Permintaan LLM sebelumnya masih berjalan, tunggu sebentar lalu coba lagi."
+		push_warning("[LLMAgentController] submit_player_note rejected: " + busy_msg)
+		command_failed.emit(target, busy_msg)
+		command_completed.emit(target, false, active_mode_label)
 		return
 
 	var clean_note := note_text.strip_edges()
@@ -221,13 +229,17 @@ func submit_player_note(target: String, note_text: String) -> void:
 	else:
 		memory.add_short_term(target, "Player note: %s" % clean_note)
 
+	last_error_reason = ""
 	_pending_ctx = {
 		"target": target,
 		"note": clean_note,
 		"retry_count": 0,
+		"http_retry_count": 0,
+		"provider_errors": [],
 		"guardrail_feedback": "",
 		"provider_queue": _build_provider_queue()
 	}
+	command_started.emit(target, active_mode_label)
 	_dispatch_next_provider()
 
 func _build_provider_queue() -> Array[String]:
@@ -275,14 +287,35 @@ func _send_gemini_request(prompt: String) -> void:
 		"contents": [{"parts": [{"text": prompt}]}],
 		"generationConfig": {
 			"temperature": 0.2,
-			"responseMimeType": "application/json"
+			"responseMimeType": "application/json",
+			"thinkingConfig": {"thinkingLevel": "MINIMAL"}
 		}
 	}
 	var err := http_request.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
 	if err != OK:
 		is_busy = false
-		last_error_reason = "Gemini: gagal kirim request (%d)" % err
+		_record_provider_error("Gemini", "gagal kirim request (%d)" % err)
 		_dispatch_next_provider()
+
+func _record_provider_error(provider_label: String, reason: String) -> void:
+	var msg := "%s: %s" % [provider_label, reason]
+	var errs: Array = _pending_ctx.get("provider_errors", [])
+	errs.append(msg)
+	_pending_ctx["provider_errors"] = errs
+	last_error_reason = " | ".join(errs)
+
+func _retry_gemini_once_after_delay() -> void:
+	is_busy = true
+	await get_tree().create_timer(0.6).timeout
+	if not is_inside_tree():
+		is_busy = false
+		return
+	var prompt := _build_system_and_user_prompt(
+		str(_pending_ctx.get("target", "Ally-1")),
+		str(_pending_ctx.get("note", "")),
+		str(_pending_ctx.get("guardrail_feedback", ""))
+	)
+	_send_gemini_request(prompt)
 
 func _send_groq_request(prompt: String) -> void:
 	var headers := [
@@ -301,7 +334,7 @@ func _send_groq_request(prompt: String) -> void:
 	var err := http_request.request(GROQ_ENDPOINT, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
 	if err != OK:
 		is_busy = false
-		last_error_reason = "Groq: gagal kirim request (%d)" % err
+		_record_provider_error("Groq", "gagal kirim request (%d)" % err)
 		_dispatch_next_provider()
 
 func _on_http_request_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
@@ -309,14 +342,26 @@ func _on_http_request_completed(result: int, response_code: int, _headers: Packe
 	var provider := str(_pending_ctx.get("current_provider", "offline"))
 
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-		last_error_reason = "%s: %s" % [provider.capitalize(), _describe_http_failure(result, response_code)]
+		# Auto-retry Gemini once on transient server spike (500/503/429) or timeout
+		var is_transient := (result == HTTPRequest.RESULT_TIMEOUT or response_code == 503 or response_code == 500 or response_code == 429)
+		var http_retries := int(_pending_ctx.get("http_retry_count", 0))
+		if provider == "gemini" and is_transient and http_retries < 1:
+			_pending_ctx["http_retry_count"] = http_retries + 1
+			push_warning("[LLMAgentController] Gemini transient error (code=%d), retrying once..." % response_code)
+			_retry_gemini_once_after_delay()
+			return
+
+		var err_txt := _describe_http_failure(result, response_code)
+		_record_provider_error(provider.capitalize(), err_txt)
+		push_warning("[LLMAgentController] HTTP error: " + last_error_reason)
 		_dispatch_next_provider()
 		return
 
 	var raw_text := body.get_string_from_utf8()
 	var parsed = JSON.parse_string(raw_text)
 	if not (parsed is Dictionary):
-		last_error_reason = "%s: respons JSON tidak valid" % provider.capitalize()
+		_record_provider_error(provider.capitalize(), "respons JSON tidak valid")
+		push_warning("[LLMAgentController] " + last_error_reason)
 		_dispatch_next_provider()
 		return
 
@@ -325,8 +370,17 @@ func _on_http_request_completed(result: int, response_code: int, _headers: Packe
 		var cands: Array = parsed.get("candidates", [])
 		if not cands.is_empty():
 			var parts: Array = cands[0].get("content", {}).get("parts", [])
-			if not parts.is_empty():
-				model_json_text = str(parts[0].get("text", ""))
+			# Thinking models (e.g. gemma-4-26b-a4b-it) emit {"thought": true, "text": "..."} in parts[0]
+			# and put the actual JSON answer in subsequent non-thought part(s).
+			for p_idx in range(parts.size() - 1, -1, -1):
+				var part_dict = parts[p_idx]
+				if part_dict is Dictionary and not bool(part_dict.get("thought", false)):
+					var candidate_txt := str(part_dict.get("text", "")).strip_edges()
+					if candidate_txt != "":
+						model_json_text = candidate_txt
+						break
+			if model_json_text == "" and not parts.is_empty():
+				model_json_text = str(parts[parts.size() - 1].get("text", ""))
 	elif provider == "groq":
 		var choices: Array = parsed.get("choices", [])
 		if not choices.is_empty():
@@ -334,38 +388,73 @@ func _on_http_request_completed(result: int, response_code: int, _headers: Packe
 
 	var decision = _extract_json_dict(model_json_text)
 	if decision.is_empty():
-		last_error_reason = "%s: format JSON keputusan kosong" % provider.capitalize()
+		_record_provider_error(provider.capitalize(), "format JSON keputusan kosong")
+		push_warning("[LLMAgentController] " + last_error_reason + " raw=" + model_json_text.substr(0, 200))
 		_dispatch_next_provider()
 		return
 
 	last_error_reason = ""
 	var mode_tag := "LIVE GEMINI" if provider == "gemini" else "LIVE GROQ"
 	if provider == "gemini":
-		_set_connection_status("LIVE GEMINI", "CONNECTED", "Terhubung ke Gemini API — respons berhasil.")
+		_set_connection_status("LIVE GEMINI", "CONNECTED", "Terhubung ke Gemini API (gemma-4-26b-a4b-it) — respons berhasil.")
 	else:
-		_set_connection_status("LIVE GROQ", "CONNECTED", "Terhubung via Groq API Failover — respons berhasil.")
+		_set_connection_status("LIVE GROQ", "CONNECTED", "Terhubung via Groq API (openai/gpt-oss-20b) — respons berhasil.")
 	_process_llm_decision(decision, mode_tag)
 
 # -------------------------------------------------------------
 # DECISION EXECUTION & IN-LOOP VERIFICATION (Max 1x Retry)
 # -------------------------------------------------------------
+func _normalize_agent_id(raw_id: String, fallback_id: String) -> String:
+	var low := raw_id.strip_edges().to_lower()
+	if low.find("1") != -1:
+		return "Ally-1"
+	if low.find("2") != -1:
+		return "Ally-2"
+	if low.find("3") != -1:
+		return "Ally-3"
+	return fallback_id
+
 func _process_llm_decision(decision: Dictionary, mode_used: String) -> void:
 	var target := str(_pending_ctx.get("target", "Ally-1"))
 	var note := str(_pending_ctx.get("note", ""))
 
-	if target == "All" and decision.has("assignments") and decision["assignments"] is Array:
-		var any_ok := false
-		for item in decision["assignments"]:
-			if item is Dictionary:
-				var aid := str(item.get("agent_id", "Ally-1"))
-				var ok := _execute_single_assignment(aid, item, note, mode_used)
-				if ok:
+	if target == "All":
+		if decision.has("assignments") and decision["assignments"] is Array:
+			var any_ok := false
+			var err_reasons: Array[String] = []
+			for item in decision["assignments"]:
+				if item is Dictionary:
+					var aid := _normalize_agent_id(str(item.get("agent_id", "Ally-1")), "Ally-1")
+					var ok := _execute_single_assignment(aid, item, note, mode_used)
+					if ok:
+						any_ok = true
+					elif _pending_ctx.get("guardrail_feedback", "") != "":
+						err_reasons.append("%s: %s" % [aid, str(_pending_ctx["guardrail_feedback"])])
+			if not any_ok:
+				var fail_txt := "; ".join(err_reasons) if not err_reasons.is_empty() else "Semua assignment Ally ditolak/kosong."
+				command_failed.emit("All", fail_txt)
+			command_completed.emit("All", any_ok, mode_used)
+			return
+		elif decision.has("mcp_tool"):
+			# Model returned single-object decision for 'All' -> broadcast cleanly to all 3 allies
+			var any_ok := false
+			for aid in ["Ally-1", "Ally-2", "Ally-3"]:
+				if _execute_single_assignment(aid, decision, note, mode_used):
 					any_ok = true
-		command_completed.emit("All", any_ok, mode_used)
-		return
+			if not any_ok:
+				command_failed.emit("All", str(_pending_ctx.get("guardrail_feedback", "Gagal mengeksekusi perintah All.")))
+			command_completed.emit("All", any_ok, mode_used)
+			return
+
+	# Unwrap if model wrapped a single-agent response inside assignments[]
+	var effective_decision: Dictionary = decision
+	if target != "All" and not decision.has("mcp_tool") and decision.has("assignments") and decision["assignments"] is Array:
+		var arr: Array = decision["assignments"]
+		if not arr.is_empty() and arr[0] is Dictionary:
+			effective_decision = arr[0]
 
 	# Single agent response
-	var single_ok := _execute_single_assignment(target, decision, note, mode_used)
+	var single_ok := _execute_single_assignment(target, effective_decision, note, mode_used)
 	if not single_ok and int(_pending_ctx.get("retry_count", 0)) < 1 and mode_used != "OFFLINE FALLBACK":
 		# In-Loop Verification: send guardrail error back to LLM once
 		_pending_ctx["retry_count"] = int(_pending_ctx.get("retry_count", 0)) + 1
@@ -373,6 +462,8 @@ func _process_llm_decision(decision: Dictionary, mode_used: String) -> void:
 		_dispatch_next_provider()
 		return
 
+	if not single_ok:
+		command_failed.emit(target, str(_pending_ctx.get("guardrail_feedback", "Gagal menjalankan tool untuk %s." % target)))
 	command_completed.emit(target, single_ok, mode_used)
 
 func _execute_single_assignment(agent_id: String, data: Dictionary, note: String, mode_used: String) -> bool:
@@ -592,6 +683,7 @@ CATATAN PLAYER UNTUK %s: "%s"
 %s
 %s
 ATURAN KEPUTUSAN PENTING:
+- VALID_ZONES HANYA BOLEH SALAH SATU DARI 8 STRING INI: ["bridge_mid", "detour_west", "detour_east", "altar_ignis", "altar_abyssal", "altar_sanguine", "guard_post", "sanctuary"]. JANGAN pernah menulis "bridge_mid_hazard" sebagai zone_name (gunakan "bridge_mid").
 - Jika catatan Player menyebut arah/zona (misal "ke timur", "ke arah timur", "jaga barat", "ke altar"), WAJIB gunakan move_to_zone atau patrol_and_scout dengan arguments.zone_name yang tepat (timur="detour_east", barat="detour_west", tengah="bridge_mid", gerbang="guard_post", ignis="altar_ignis", abyssal="altar_abyssal", sanguine="altar_sanguine").
 - Prioritaskan perintah arah/zona terbaru dari Player di atas SOP lainnya! Jangan pernah menggantinya dengan retreat_to_player saat Player menyuruh ke barat/timur/zona tertentu.
 - retreat_to_player HANYA boleh dipakai jika Player eksplisit menyuruh mundur/pulang/ikuti.
@@ -633,10 +725,23 @@ func _extract_json_dict(raw: String) -> Dictionary:
 	var parsed = JSON.parse_string(txt)
 	if parsed is Dictionary:
 		return parsed
+	if parsed is Array and not parsed.is_empty():
+		if parsed.size() == 1 and parsed[0] is Dictionary:
+			return parsed[0]
+		return {"assignments": parsed}
 
-	# Fallback: extract outermost JSON object if model emitted extra text
+	# Fallback: extract outermost JSON object or array if model emitted extra text
+	var first_arr := txt.find("[")
+	var last_arr := txt.rfind("]")
 	var first_brace := txt.find("{")
 	var last_brace := txt.rfind("}")
+	if first_arr != -1 and last_arr > first_arr and (first_brace == -1 or first_arr < first_brace):
+		var sliced_arr := txt.substr(first_arr, last_arr - first_arr + 1)
+		var parsed_arr = JSON.parse_string(sliced_arr)
+		if parsed_arr is Array and not parsed_arr.is_empty():
+			if parsed_arr.size() == 1 and parsed_arr[0] is Dictionary:
+				return parsed_arr[0]
+			return {"assignments": parsed_arr}
 	if first_brace != -1 and last_brace > first_brace:
 		var sliced := txt.substr(first_brace, last_brace - first_brace + 1)
 		var parsed2 = JSON.parse_string(sliced)
