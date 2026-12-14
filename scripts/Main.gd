@@ -692,6 +692,7 @@ func _build_mdp_hud() -> void:
 # ---------------------------------------------------------------
 # TAHAP 5: LLM-POWERED MULTI-AGENT SYSTEM (MAS + MCP + MEMORY)
 # ---------------------------------------------------------------
+## Menyiapkan sistem Tahap 5: Message Board, 3 Ally (lazy spawn), MCP Bridge, LLM Controller, & HUD.
 func _setup_tahap5_mas_and_llm() -> void:
 	# Cleanup previous instances if restarting
 	if is_instance_valid(message_board):
@@ -811,11 +812,13 @@ func _setup_tahap5_mas_and_llm() -> void:
 	# Open Briefing Awal automatically on game start (auto-pauses cleanly)
 	command_note_hud.call_deferred("open_initial_briefing")
 
+## Mengatur status pause game saat CommandNoteHUD dibuka atau ditutup.
 func _on_command_hud_pause_requested(should_pause: bool) -> void:
 	if is_in_battle or is_game_over:
 		return
 	get_tree().paused = should_pause
 
+## Dipanggil saat Ally mencegat Minion kurir: memunculkan shard rusak & memberi notifikasi ke layar.
 func _on_minion_intercepted_by_ally(minion: MinionEntity, ally: Node2D, elem: String) -> void:
 	_spawn_dropped_shard(minion.grid_pos, elem, true)
 	_play_sfx(sfx_ally_clash)
@@ -824,6 +827,7 @@ func _on_minion_intercepted_by_ally(minion: MinionEntity, ally: Node2D, elem: St
 	if is_instance_valid(logic_engine):
 		logic_engine.tell("MinionSabotaged_" + elem)
 
+## Dipanggil saat Ally mengamankan shard rusak: menambah +10 EXP ke Player dan memperbarui HUD.
 func _on_ally_collected_shard(ally: AllyAgent, elem: String) -> void:
 	var leveled_up: bool = GameState.add_exp(10)
 	_play_sfx(sfx_deliver_shard)
@@ -833,11 +837,13 @@ func _on_ally_collected_shard(ally: AllyAgent, elem: String) -> void:
 		_show_floating_alert("✦ %s amankan Shard %s rusak! (+10 EXP Player, +15 HP Ally)" % [ally.agent_id, elem], Color(0.35, 1.0, 0.7))
 	_update_player_stats_hud()
 
+## Dipanggil saat Ally tumbang (HP=0): mencatat refleksi kegagalan ke Episodic Memory dan info respawn 30s.
 func _on_ally_knocked_out(ally: AllyAgent, reason: String) -> void:
 	if is_instance_valid(llm_controller):
 		llm_controller.memory.record_failure_reflection(ally.agent_id, "Tumbang (%s)" % reason)
 	_show_floating_alert("⚠ %s tumbang (%s)! Recovering 30s di Sanctuary." % [ally.agent_id, reason], Color(1.0, 0.45, 0.3))
 
+## Dipanggil saat Ally terkena erupsi magma di bridge_mid: mencatat pelajaran bahaya ke Episodic Memory.
 func _on_ally_hazard_damaged(ally: AllyAgent, damage: int, _tile: Vector2i) -> void:
 	if is_instance_valid(llm_controller):
 		llm_controller.memory.record_failure_reflection(ally.agent_id, "Terkena Erupsi Magma di bridge_mid (-%d HP)" % damage)

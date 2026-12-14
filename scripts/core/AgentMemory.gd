@@ -60,17 +60,20 @@ var procedural_sops: Array[String] = [
 	"SOP-4 (Survival): Jika HP <= 25 atau baru saja terkena Erupsi, panggil retreat_to_player()."
 ]
 
+## Memastikan slot Short-Term dan Episodic sudah tersedia untuk agent_id tertentu.
 func ensure_agent(agent_id: String) -> void:
 	if not short_term.has(agent_id):
 		short_term[agent_id] = []
 	if not episodic.has(agent_id):
 		episodic[agent_id] = []
 
+## Menghapus seluruh isi Short-Term dan Episodic Memory (saat game di-reset).
 func clear_all() -> void:
 	short_term.clear()
 	episodic.clear()
 
 # --- Short-Term Memory ---
+## Menambah observasi/catatan terbaru ke Short-Term Memory (sliding window maks 6 item).
 func add_short_term(agent_id: String, observation: String) -> void:
 	ensure_agent(agent_id)
 	var list: Array = short_term[agent_id]
@@ -78,11 +81,13 @@ func add_short_term(agent_id: String, observation: String) -> void:
 	if list.size() > SHORT_TERM_LIMIT:
 		list.pop_front()
 
+## Mengambil daftar Short-Term Memory milik agent_id.
 func get_short_term(agent_id: String) -> Array:
 	ensure_agent(agent_id)
 	return short_term[agent_id]
 
 # --- Episodic Memory + Auto-Reflection ---
+## Mencatat kejadian penting ber-timestamp ke Episodic Memory (maks 25 kejadian).
 func add_episodic_event(agent_id: String, event_text: String, reflection_text: String = "", severity: String = "INFO") -> void:
 	ensure_agent(agent_id)
 	var secs := int(Time.get_ticks_msec() / 1000.0)
@@ -98,6 +103,7 @@ func add_episodic_event(agent_id: String, event_text: String, reflection_text: S
 	if list.size() > EPISODIC_LIMIT:
 		list.pop_front()
 
+## Membuat pelajaran (refleksi) otomatis saat Ally gagal/kena bahaya lalu menyimpannya ke Episodic & Short-Term.
 func record_failure_reflection(agent_id: String, failure_reason: String) -> String:
 	var reflection := ""
 	var low := failure_reason.to_lower()
@@ -112,11 +118,13 @@ func record_failure_reflection(agent_id: String, failure_reason: String) -> Stri
 	add_short_term(agent_id, "[REFLECTION] %s" % reflection)
 	return reflection
 
+## Mengambil daftar riwayat Episodic Memory milik agent_id.
 func get_episodic_list(agent_id: String) -> Array:
 	ensure_agent(agent_id)
 	return episodic[agent_id]
 
 # --- Semantic Memory (Mini-RAG Keyword Retrieval) ---
+## Mini-RAG: menyaring semantic_kb berdasarkan skor kata kunci dan mengambil maks 3 fakta paling relevan.
 func retrieve_semantic_rag(query_text: String, max_chunks: int = 3) -> Array[String]:
 	var q_low := query_text.to_lower()
 	var scored: Array[Dictionary] = []
@@ -143,6 +151,7 @@ func retrieve_semantic_rag(query_text: String, max_chunks: int = 3) -> Array[Str
 	return results
 
 # --- Build Compact Context Block for LLM Prompt ---
+## Menggabungkan 4 lapis memori (Semantic, Procedural, Episodic, Short-Term) menjadi blok teks untuk prompt LLM.
 func build_prompt_context(agent_id: String, player_note: String) -> String:
 	ensure_agent(agent_id)
 	var lines: Array[String] = []

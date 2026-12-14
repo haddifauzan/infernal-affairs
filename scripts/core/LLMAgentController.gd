@@ -51,6 +51,7 @@ var _ping_errors: Array[String] = []
 const MAX_COT_HISTORY: int = 20
 var cot_history: Array[Dictionary] = []
 
+## Menyiapkan dua node HTTPRequest (untuk eksekusi prompt LLM dan ping cek koneksi).
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	http_request = HTTPRequest.new()
@@ -69,11 +70,13 @@ func _ready() -> void:
 
 	reload_api_keys(false)
 
+## Menghubungkan controller dengan MCPGameBridge dan AgentMessageBoard.
 func initialize(bridge: MCPGameBridge, board: AgentMessageBoard) -> void:
 	mcp_bridge = bridge
 	message_board = board
 	reload_api_keys(true)
 
+## Memuat API Key dari user://llm_config.cfg atau res://llm_config.json lalu mengecek koneksi bila diminta.
 func reload_api_keys(auto_test: bool = true) -> void:
 	gemini_api_key = ""
 	groq_api_key = ""
@@ -103,6 +106,7 @@ func reload_api_keys(auto_test: bool = true) -> void:
 	elif auto_test:
 		test_api_connection()
 
+## Memperbarui status koneksi & mode aktif lalu memancarkan sinyal ke HUD.
 func _set_connection_status(mode_lbl: String, state: String, detail: String) -> void:
 	var mode_changed_flag := (active_mode_label != mode_lbl)
 	active_mode_label = mode_lbl
@@ -112,6 +116,7 @@ func _set_connection_status(mode_lbl: String, state: String, detail: String) -> 
 		mode_changed.emit(active_mode_label)
 	connection_status_updated.emit(active_mode_label, connection_state, connection_detail)
 
+## Menguji koneksi Gemini / Groq API secara 0-token (HTTP GET ke daftar model).
 func test_api_connection() -> void:
 	if not is_instance_valid(ping_request):
 		return
@@ -133,6 +138,7 @@ func test_api_connection() -> void:
 	_set_connection_status(active_mode_label, "CHECKING", "Mengecek koneksi ke server API LLM...")
 	_dispatch_next_ping()
 
+## Mengirim ping HTTP GET ke provider berikutnya di antrean _ping_queue.
 func _dispatch_next_ping() -> void:
 	if _ping_queue.is_empty():
 		is_testing_connection = false
@@ -158,6 +164,7 @@ func _dispatch_next_ping() -> void:
 		_ping_errors.append("%s: gagal kirim HTTP (%d)" % [_current_ping_provider.capitalize(), err])
 		_dispatch_next_ping()
 
+## Menangani hasil ping koneksi API dan memperbarui banner status TERHUBUNG / DISCONNECTED.
 func _on_ping_request_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
 	if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300:
 		is_testing_connection = false
@@ -173,6 +180,7 @@ func _on_ping_request_completed(result: int, response_code: int, _headers: Packe
 	_ping_errors.append("%s: %s" % [_current_ping_provider.capitalize(), reason])
 	_dispatch_next_ping()
 
+## Menerjemahkan kode kegagalan HTTP/jaringan menjadi pesan error Bahasa Indonesia yang jelas.
 func _describe_http_failure(result: int, response_code: int) -> String:
 	if result != HTTPRequest.RESULT_SUCCESS:
 		if result == HTTPRequest.RESULT_TIMEOUT:
@@ -186,6 +194,7 @@ func _describe_http_failure(result: int, response_code: int) -> String:
 		return "Server model sedang sibuk (HTTP %d)" % response_code
 	return "Error HTTP %d" % response_code
 
+## Menyimpan API Key Gemini & Groq yang diinput user ke user://llm_config.cfg.
 func save_api_keys_to_user_cfg(gem_key: String, grq_key: String) -> void:
 	var cfg := ConfigFile.new()
 	cfg.load(USER_CFG_PATH)
@@ -195,6 +204,7 @@ func save_api_keys_to_user_cfg(gem_key: String, grq_key: String) -> void:
 	reload_api_keys()
 	api_config_updated.emit()
 
+## Menyegarkan label mode aktif (LIVE GEMINI / LIVE GROQ / OFFLINE FALLBACK) berdasarkan ketersediaan key.
 func _refresh_active_mode_label() -> void:
 	var prev := active_mode_label
 	if gemini_api_key != "":
@@ -206,12 +216,14 @@ func _refresh_active_mode_label() -> void:
 	if prev != active_mode_label:
 		mode_changed.emit(active_mode_label)
 
+## Mengembalikan label mode LLM yang sedang aktif saat ini.
 func get_active_mode_label() -> String:
 	return active_mode_label
 
 # -------------------------------------------------------------
 # MAIN ENTRYPOINT: Issue Player Note to Single Ally or "All"
 # -------------------------------------------------------------
+## Pintu masuk utama saat Player mengirim catatan perintah untuk 1 Ally atau "All".
 func submit_player_note(target: String, note_text: String) -> void:
 	if is_busy:
 		var busy_msg := "Permintaan LLM sebelumnya masih berjalan, tunggu sebentar lalu coba lagi."
@@ -243,6 +255,7 @@ func submit_player_note(target: String, note_text: String) -> void:
 	command_started.emit(target, active_mode_label)
 	_dispatch_next_provider()
 
+## Menyusun urutan failover provider: Gemini -> Groq -> Offline Fallback.
 func _build_provider_queue() -> Array[String]:
 	var q: Array[String] = []
 	if gemini_api_key != "":
@@ -252,6 +265,7 @@ func _build_provider_queue() -> Array[String]:
 	q.append("offline")
 	return q
 
+## Mengambil provider berikutnya dari antrean failover dan mengirim prompt (atau masuk ke Offline).
 func _dispatch_next_provider() -> void:
 	var queue: Array = _pending_ctx.get("provider_queue", ["offline"])
 	if queue.is_empty():
@@ -281,6 +295,7 @@ func _dispatch_next_provider() -> void:
 		mode_changed.emit(active_mode_label)
 		_send_groq_request(prompt)
 
+## Mengirim HTTP POST prompt taktis ke Gemini API (gemma-4-26b-a4b-it) dengan thinkingLevel MINIMAL.
 func _send_gemini_request(prompt: String) -> void:
 	var url := "%s?key=%s" % [GEMINI_ENDPOINT, gemini_api_key]
 	var headers := ["Content-Type: application/json"]
@@ -298,6 +313,7 @@ func _send_gemini_request(prompt: String) -> void:
 		_record_provider_error("Gemini", "gagal kirim request (%d)" % err)
 		_dispatch_next_provider()
 
+## Mencatat error dari tiap provider secara berurutan agar pesan error tidak tertimpa saat failover.
 func _record_provider_error(provider_label: String, reason: String) -> void:
 	var msg := "%s: %s" % [provider_label, reason]
 	var errs: Array = _pending_ctx.get("provider_errors", [])
@@ -305,6 +321,7 @@ func _record_provider_error(provider_label: String, reason: String) -> void:
 	_pending_ctx["provider_errors"] = errs
 	last_error_reason = " | ".join(errs)
 
+## Mencoba ulang request Gemini 1x setelah jeda 0.6s jika terjadi lonjakan sibuk sementara (503/429/Timeout).
 func _retry_gemini_once_after_delay() -> void:
 	is_busy = true
 	await get_tree().create_timer(0.6).timeout
@@ -318,6 +335,7 @@ func _retry_gemini_once_after_delay() -> void:
 	)
 	_send_gemini_request(prompt)
 
+## Mengirim HTTP POST prompt taktis ke Groq API (openai/gpt-oss-20b) sebagai cadangan Lapis 2.
 func _send_groq_request(prompt: String) -> void:
 	var headers := [
 		"Content-Type: application/json",
@@ -338,6 +356,7 @@ func _send_groq_request(prompt: String) -> void:
 		_record_provider_error("Groq", "gagal kirim request (%d)" % err)
 		_dispatch_next_provider()
 
+## Memproses respons JSON dari Gemini/Groq (melewati part "thought": true) atau melakukan failover bila gagal.
 func _on_http_request_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	is_busy = false
 	var provider := str(_pending_ctx.get("current_provider", "offline"))
@@ -405,6 +424,7 @@ func _on_http_request_completed(result: int, response_code: int, _headers: Packe
 # -------------------------------------------------------------
 # DECISION EXECUTION & IN-LOOP VERIFICATION (Max 1x Retry)
 # -------------------------------------------------------------
+## Menormalkan penulisan ID agen dari LLM (misal "ally 1") menjadi format baku ("Ally-1").
 func _normalize_agent_id(raw_id: String, fallback_id: String) -> String:
 	var low := raw_id.strip_edges().to_lower()
 	if low.find("1") != -1:
@@ -415,12 +435,14 @@ func _normalize_agent_id(raw_id: String, fallback_id: String) -> String:
 		return "Ally-3"
 	return fallback_id
 
+## Mengecek apakah respons keputusan menandakan perintah ditolak karena di luar konteks game.
 func _is_decision_rejected(data: Dictionary) -> bool:
 	if bool(data.get("rejected", false)):
 		return true
 	var tool_str := str(data.get("mcp_tool", "")).strip_edges().to_lower()
 	return tool_str == "reject_command" or tool_str == "reject"
 
+## Menangani perintah yang ditolak: catat ke CoT & Message Board, kirim sinyal error, tanpa men-spawn Ally.
 func _handle_rejected_command(target: String, note: String, reason: String, steps: Array, mode_used: String) -> void:
 	var clean_reason := reason.strip_edges()
 	if clean_reason == "":
@@ -447,6 +469,7 @@ func _handle_rejected_command(target: String, note: String, reason: String, step
 	command_failed.emit(target, clean_reason)
 	command_completed.emit(target, false, mode_used)
 
+## Mendistribusikan keputusan JSON dari LLM/Offline ke 1 Ally atau "All", serta melakukan 1x retry jika diblokir Guardrail.
 func _process_llm_decision(decision: Dictionary, mode_used: String) -> void:
 	var target := str(_pending_ctx.get("target", "Ally-1"))
 	var note := str(_pending_ctx.get("note", ""))
@@ -510,6 +533,7 @@ func _process_llm_decision(decision: Dictionary, mode_used: String) -> void:
 		command_failed.emit(target, str(_pending_ctx.get("guardrail_feedback", "Gagal menjalankan tool untuk %s." % target)))
 	command_completed.emit(target, single_ok, mode_used)
 
+## Mengeksekusi satu penugasan MCP Tool untuk satu Ally, mencatat CoT ke riwayat, dan memposting pesan ke board.
 func _execute_single_assignment(agent_id: String, data: Dictionary, note: String, mode_used: String) -> bool:
 	var tool_name := str(data.get("mcp_tool", "patrol_and_scout"))
 	var args: Dictionary = data.get("arguments", {}) if data.get("arguments", {}) is Dictionary else {}
@@ -544,6 +568,7 @@ func _execute_single_assignment(agent_id: String, data: Dictionary, note: String
 # -------------------------------------------------------------
 # LAPIS 3: OFFLINE RULE-BASED FALLBACK (Graceful Degradation)
 # -------------------------------------------------------------
+## Lapis 3 (Offline Fallback): memproses perintah berbasis aturan kata kunci saat tidak terhubung ke API LLM.
 func _execute_offline_fallback() -> void:
 	if gemini_api_key == "" and groq_api_key == "":
 		_set_connection_status("OFFLINE FALLBACK", "OFFLINE_NO_KEY", "API Key kosong — perintah diproses via Offline Fallback.")
@@ -634,6 +659,7 @@ func _execute_offline_fallback() -> void:
 	var single := _offline_parse_single_note(target, note)
 	_process_llm_decision(single, "OFFLINE FALLBACK")
 
+## Memvalidasi apakah teks perintah mengandung minimal satu kata kunci taktis arena untuk mode Offline.
 func _is_instruction_relevant_offline(note: String) -> bool:
 	var low := note.to_lower().strip_edges()
 	if low == "":
@@ -652,6 +678,7 @@ func _is_instruction_relevant_offline(note: String) -> bool:
 			return true
 	return false
 
+## Parser kata kunci mode Offline untuk menerjemahkan catatan 1 Ally menjadi tool & zona yang sesuai.
 func _offline_parse_single_note(agent_id: String, note: String) -> Dictionary:
 	var low := note.to_lower()
 	var world := mcp_bridge.resources_read("arena://world_state") if mcp_bridge else {}
@@ -713,6 +740,7 @@ func _offline_parse_single_note(agent_id: String, note: String) -> Dictionary:
 # -------------------------------------------------------------
 # PROMPT BUILDER & JSON HELPER
 # -------------------------------------------------------------
+## Merakit prompt lengkap berisi catatan Player, 4-Tier Memory + Mini-RAG, 3 MCP Resources, 5 Tools, dan skema JSON.
 func _build_system_and_user_prompt(target: String, note: String, guardrail_err: String) -> String:
 	var world := mcp_bridge.resources_read("arena://world_state") if mcp_bridge else {}
 	var board := mcp_bridge.resources_read("arena://message_board") if mcp_bridge else {}
@@ -788,6 +816,7 @@ MCP TOOLS YANG SAH (DILARANG menyerang Guard/Demon):
 		schema_hint
 	]
 
+## Mengekstrak Dictionary JSON valid dari teks mentah balasan model (termasuk menghapus markdown fence / array wrapper).
 func _extract_json_dict(raw: String) -> Dictionary:
 	var txt := raw.strip_edges()
 	if txt.begins_with("```"):
@@ -824,6 +853,7 @@ func _extract_json_dict(raw: String) -> Dictionary:
 			return parsed2
 	return {}
 
+## Menyimpan catatan penalaran Chain-of-Thought ke cot_history (maks MAX_COT_HISTORY) untuk ditampilkan di MASDebugHUD.
 func _push_cot_history(entry: Dictionary) -> void:
 	cot_history.append(entry)
 	if cot_history.size() > MAX_COT_HISTORY:

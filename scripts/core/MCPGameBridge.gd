@@ -40,6 +40,7 @@ var dropped_shards_ref: Array = []
 
 var mcp_call_history: Array[Dictionary] = []
 
+## Menghubungkan MCP Bridge dengan referensi Player, Hazard, Message Board, Ally, Minion, dan Shard.
 func initialize(
 	p: Node2D,
 	hm: StochasticHazardManager,
@@ -59,6 +60,7 @@ func initialize(
 # -------------------------------------------------------------
 # MCP: resources/list & resources/read
 # -------------------------------------------------------------
+## Mengembalikan daftar 3 MCP Resources (sensor baca-saja) yang tersedia untuk LLM.
 func resources_list() -> Array[Dictionary]:
 	return [
 		{
@@ -81,6 +83,7 @@ func resources_list() -> Array[Dictionary]:
 		}
 	]
 
+## Membaca isi MCP Resource tertentu berdasarkan URI (world_state, message_board, atau task_ledger).
 func resources_read(uri: String) -> Dictionary:
 	match uri:
 		"arena://world_state":
@@ -94,6 +97,7 @@ func resources_read(uri: String) -> Dictionary:
 		_:
 			return {"error": "Unknown MCP resource URI: %s" % uri}
 
+## Menyusun snapshot kondisi arena saat ini (posisi Player, status W jembatan, Ally, Minion, Shard) sebagai sensor.
 func _build_world_state_resource() -> Dictionary:
 	var p_pos := Vector2i.ZERO
 	if is_instance_valid(player) and ("grid_pos" in player):
@@ -161,6 +165,7 @@ func _build_world_state_resource() -> Dictionary:
 # -------------------------------------------------------------
 # MCP: tools/list
 # -------------------------------------------------------------
+## Mengembalikan daftar 5 MCP Tools legal yang boleh dipilih oleh LLM (Anti-OP).
 func tools_list() -> Array[Dictionary]:
 	return [
 		{
@@ -193,6 +198,7 @@ func tools_list() -> Array[Dictionary]:
 # -------------------------------------------------------------
 # MCP: tools/call + Pre-Action Verification (Guardrails)
 # -------------------------------------------------------------
+## Memvalidasi perintah tool lewat Guardrails lalu mengeksekusinya pada AllyAgent yang dituju.
 func tools_call(agent_id: String, tool_name: String, args: Dictionary, note_text: String = "") -> Dictionary:
 	# 1. Validate Agent exists
 	var ally: AllyAgent = _find_ally(agent_id)
@@ -236,6 +242,7 @@ func tools_call(agent_id: String, tool_name: String, args: Dictionary, note_text
 	mcp_tool_executed.emit(ok_entry)
 	return ok_entry
 
+## Mencatat log kegagalan/pemblokiran Guardrail (BLOCKED) dan mengembalikan detail error-nya.
 func _record_and_fail(agent_id: String, tool_name: String, args: Dictionary, reason: String) -> Dictionary:
 	var fail_entry := {
 		"status": "BLOCKED",
@@ -248,11 +255,13 @@ func _record_and_fail(agent_id: String, tool_name: String, args: Dictionary, rea
 	mcp_tool_executed.emit(fail_entry)
 	return fail_entry
 
+## Menyimpan riwayat pemanggilan MCP Tool ke mcp_call_history (maks MAX_CALL_HISTORY).
 func _push_history(entry: Dictionary) -> void:
 	mcp_call_history.append(entry)
 	if mcp_call_history.size() > MAX_CALL_HISTORY:
 		mcp_call_history.pop_front()
 
+## Mencari instance AllyAgent di dalam daftar allies_ref berdasarkan agent_id.
 func _find_ally(agent_id: String) -> AllyAgent:
 	for a in allies_ref:
 		if is_instance_valid(a) and a is AllyAgent and a.agent_id == agent_id:
