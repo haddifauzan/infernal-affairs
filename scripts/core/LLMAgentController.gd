@@ -14,6 +14,7 @@ signal reasoning_updated(agent_id: String, cot_entry: Dictionary)
 signal command_started(target: String, provider_label: String)
 signal command_completed(target: String, success: bool, mode_used: String)
 signal command_failed(target: String, reason: String)
+signal command_rejected(target: String, reason: String)
 signal api_config_updated()
 
 const USER_CFG_PATH: String = "user://llm_config.cfg"
@@ -414,12 +415,55 @@ func _normalize_agent_id(raw_id: String, fallback_id: String) -> String:
 		return "Ally-3"
 	return fallback_id
 
+func _is_decision_rejected(data: Dictionary) -> bool:
+	if bool(data.get("rejected", false)):
+		return true
+	var tool_str := str(data.get("mcp_tool", "")).strip_edges().to_lower()
+	return tool_str == "reject_command" or tool_str == "reject"
+
+func _handle_rejected_command(target: String, note: String, reason: String, steps: Array, mode_used: String) -> void:
+	var clean_reason := reason.strip_edges()
+	if clean_reason == "":
+		clean_reason = "Instruksi tidak dipahami atau di luar konteks taktis arena Infernal Affairs."
+
+	var cot_entry := {
+		"agent_id": target,
+		"mode": mode_used,
+		"note": note,
+		"reasoning_steps": steps if not steps.is_empty() else ["Perintah ditolak karena di luar konteks taktis game."],
+		"mcp_tool": "REJECTED",
+		"arguments": {},
+		"status": "BLOCKED",
+		"error": clean_reason
+	}
+	_push_cot_history(cot_entry)
+	reasoning_updated.emit(target, cot_entry)
+
+	if message_board:
+		message_board.post_message("SYSTEM", "[DITOLAK] Perintah untuk %s ditolak: %s" % [target, clean_reason], AgentMessageBoard.MsgType.WARN)
+
+	_pending_ctx["guardrail_feedback"] = clean_reason
+	command_rejected.emit(target, clean_reason)
+	command_failed.emit(target, clean_reason)
+	command_completed.emit(target, false, mode_used)
+
 func _process_llm_decision(decision: Dictionary, mode_used: String) -> void:
 	var target := str(_pending_ctx.get("target", "Ally-1"))
 	var note := str(_pending_ctx.get("note", ""))
 
+	if _is_decision_rejected(decision):
+		var r_steps: Array = decision.get("reasoning_steps", []) if decision.get("reasoning_steps", []) is Array else []
+		_handle_rejected_command(target, note, str(decision.get("reject_reason", "")), r_steps, mode_used)
+		return
+
 	if target == "All":
 		if decision.has("assignments") and decision["assignments"] is Array:
+			var arr_all: Array = decision["assignments"]
+			if not arr_all.is_empty() and arr_all[0] is Dictionary and _is_decision_rejected(arr_all[0]):
+				var first_d: Dictionary = arr_all[0]
+				var r_steps_a: Array = first_d.get("reasoning_steps", []) if first_d.get("reasoning_steps", []) is Array else []
+				_handle_rejected_command("All", note, str(first_d.get("reject_reason", "")), r_steps_a, mode_used)
+				return
 			var any_ok := false
 			var err_reasons: Array[String] = []
 			for item in decision["assignments"]:
@@ -510,6 +554,18 @@ func _execute_offline_fallback() -> void:
 	var target := str(_pending_ctx.get("target", "Ally-1"))
 	var note := str(_pending_ctx.get("note", ""))
 
+	if not _is_instruction_relevant_offline(note):
+		_process_llm_decision({
+			"rejected": true,
+			"reject_reason": "Instruksi tidak dimengerti / di luar konteks taktis arena (contoh: 'cegat kurir di timur', 'patroli barat', 'ambil shard').",
+			"reasoning_steps": [
+				"Step 1 (Intent): Parser Offline memeriksa perintah '%s'." % note,
+				"Step 2 (Validation): Tidak ditemukan kata kunci taktis arena yang valid.",
+				"Step 3 (Decision): Perintah ditolak — Ally tidak di-spawn / tidak bergerak."
+			]
+		}, "OFFLINE FALLBACK")
+		return
+
 	if target == "All":
 		var low := note.to_lower()
 		var world := mcp_bridge.resources_read("arena://world_state") if mcp_bridge else {}
@@ -577,6 +633,24 @@ func _execute_offline_fallback() -> void:
 
 	var single := _offline_parse_single_note(target, note)
 	_process_llm_decision(single, "OFFLINE FALLBACK")
+
+func _is_instruction_relevant_offline(note: String) -> bool:
+	var low := note.to_lower().strip_edges()
+	if low == "":
+		return false
+	var tactical_keywords: Array[String] = [
+		"timur", "east", "barat", "west", "tengah", "bridge", "jembatan",
+		"ignis", "abyssal", "sanguine", "guard", "gerbang", "altar", "sanctuary",
+		"cegat", "tangkap", "hadang", "halangi", "tahan", "kurir", "minion", "musuh",
+		"shard", "kristal", "pungut", "ambil", "amankan", "patroli", "jaga", "pantau",
+		"scout", "pergi", "pindah", "menuju", "jalan", "ke ", "mundur", "retreat",
+		"pulang", "ikut", "follow", "kawal", "aman", "hindari", "magma", "erupsi",
+		"bagi", "sektor", "serang", "bunuh", "ally", "selatan", "utara"
+	]
+	for kw in tactical_keywords:
+		if low.find(kw) != -1:
+			return true
+	return false
 
 func _offline_parse_single_note(agent_id: String, note: String) -> Dictionary:
 	var low := note.to_lower()
@@ -683,6 +757,7 @@ CATATAN PLAYER UNTUK %s: "%s"
 %s
 %s
 ATURAN KEPUTUSAN PENTING:
+- PENOLAKAN INSTRUKSI ANEH / DI LUAR KONTEKS GAME: Jika catatan Player aneh, teks acak, atau pertanyaan/obrolan umum di luar konteks game taktis Infernal Affairs (misalnya "siapa presiden", "masak nasi", "buat puisi", "halo apa kabar", "asdfgh"), TOLAK perintah tersebut dengan mengembalikan JSON: {"rejected": true, "reject_reason": "<alasan singkat Bahasa Indonesia>", "reasoning_steps": ["Step 1...", "Step 2..."]}. JANGAN memaksakan tool atau men-spawn Ally untuk instruksi yang tidak relevan!
 - VALID_ZONES HANYA BOLEH SALAH SATU DARI 8 STRING INI: ["bridge_mid", "detour_west", "detour_east", "altar_ignis", "altar_abyssal", "altar_sanguine", "guard_post", "sanctuary"]. JANGAN pernah menulis "bridge_mid_hazard" sebagai zone_name (gunakan "bridge_mid").
 - Jika catatan Player menyebut arah/zona (misal "ke timur", "ke arah timur", "jaga barat", "ke altar"), WAJIB gunakan move_to_zone atau patrol_and_scout dengan arguments.zone_name yang tepat (timur="detour_east", barat="detour_west", tengah="bridge_mid", gerbang="guard_post", ignis="altar_ignis", abyssal="altar_abyssal", sanguine="altar_sanguine").
 - Prioritaskan perintah arah/zona terbaru dari Player di atas SOP lainnya! Jangan pernah menggantinya dengan retreat_to_player saat Player menyuruh ke barat/timur/zona tertentu.

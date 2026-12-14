@@ -20,6 +20,7 @@ var llm_controller: LLMAgentController = null
 var allies_ref: Array = []
 
 var is_initial_briefing: bool = false
+var _last_was_initial_briefing: bool = false
 var selected_target: String = "All"
 var agent_cooldowns: Dictionary = {
 	"Ally-1": 0.0,
@@ -43,6 +44,7 @@ var ally_status_labels: Dictionary = {}
 var target_buttons: Dictionary = {}
 var note_input: TextEdit
 var cooldown_label: Label
+var error_alert_panel: PanelContainer
 var error_alert_label: Label
 var btn_send: Button
 var btn_close_or_skip: Button
@@ -68,6 +70,8 @@ func initialize(controller: LLMAgentController, allies: Array) -> void:
 			llm_controller.connection_status_updated.connect(_on_connection_status_updated)
 		if not llm_controller.command_completed.is_connected(_on_llm_command_completed):
 			llm_controller.command_completed.connect(_on_llm_command_completed)
+		if not llm_controller.command_rejected.is_connected(_on_llm_command_rejected):
+			llm_controller.command_rejected.connect(_on_llm_command_rejected)
 		_on_connection_status_updated(
 			llm_controller.get_active_mode_label(),
 			llm_controller.connection_state,
@@ -76,10 +80,11 @@ func initialize(controller: LLMAgentController, allies: Array) -> void:
 
 func open_initial_briefing() -> void:
 	is_initial_briefing = true
+	_last_was_initial_briefing = true
 	selected_target = "Ally-1"
 	_refresh_target_buttons()
-	if error_alert_label:
-		error_alert_label.visible = false
+	if error_alert_panel:
+		error_alert_panel.visible = false
 	title_label.text = "✦ BRIEFING AWAL ALLY SQUAD (TAHAP 5) ✦"
 	btn_send.text = "Spawn & Kirim Perintah"
 	btn_close_or_skip.text = "Lewati (Belum Spawn)"
@@ -91,9 +96,10 @@ func open_initial_briefing() -> void:
 
 func open_live_command() -> void:
 	is_initial_briefing = false
+	_last_was_initial_briefing = false
 	_refresh_target_buttons()
-	if error_alert_label:
-		error_alert_label.visible = false
+	if error_alert_panel:
+		error_alert_panel.visible = false
 	title_label.text = "✦ LIVE RE-COMMAND (CATATAN TAKTIS ALLY) ✦"
 	btn_send.text = "Kirim Catatan ke LLM"
 	btn_close_or_skip.text = "Tutup [ESC]"
@@ -390,12 +396,25 @@ func _build_ui() -> void:
 	cooldown_label.add_theme_color_override("font_color", Color(0.4, 1.0, 0.65))
 	vbox.add_child(cooldown_label)
 
+	error_alert_panel = PanelContainer.new()
+	error_alert_panel.visible = false
+	var ea_sb := StyleBoxFlat.new()
+	ea_sb.bg_color = Color(0.28, 0.07, 0.09, 0.96)
+	ea_sb.border_color = Color(1.0, 0.36, 0.36, 0.95)
+	ea_sb.set_border_width_all(1)
+	ea_sb.set_corner_radius_all(5)
+	ea_sb.content_margin_left = 8
+	ea_sb.content_margin_right = 8
+	ea_sb.content_margin_top = 6
+	ea_sb.content_margin_bottom = 6
+	error_alert_panel.add_theme_stylebox_override("panel", ea_sb)
+	vbox.add_child(error_alert_panel)
+
 	error_alert_label = Label.new()
-	error_alert_label.visible = false
 	error_alert_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	error_alert_label.add_theme_font_size_override("font_size", 10)
-	error_alert_label.add_theme_color_override("font_color", Color(1.0, 0.42, 0.42))
-	vbox.add_child(error_alert_label)
+	error_alert_label.add_theme_color_override("font_color", Color(1.0, 0.72, 0.72))
+	error_alert_panel.add_child(error_alert_label)
 
 	var btn_row := HBoxContainer.new()
 	btn_row.add_theme_constant_override("separation", 8)
@@ -543,13 +562,15 @@ func _on_send_pressed() -> void:
 		show_error_alert("GAGAL: Request LLM sebelumnya masih berjalan, tunggu sebentar.")
 		return
 
-	if error_alert_label:
-		error_alert_label.visible = false
+	if error_alert_panel:
+		error_alert_panel.visible = false
 
 	var txt := note_input.text.strip_edges()
 	if txt == "":
-		txt = "Patroli dan cegat kurir di jalur aman."
+		show_error_alert("Perintah ditolak: Catatan tidak boleh kosong! Tulis instruksi taktis untuk Ally.")
+		return
 
+	_last_was_initial_briefing = is_initial_briefing
 	if not is_initial_briefing:
 		if selected_target == "All":
 			for aid in agent_cooldowns.keys():
@@ -562,10 +583,34 @@ func _on_send_pressed() -> void:
 
 	close_panel()
 
+func _on_llm_command_rejected(target: String, reason: String) -> void:
+	# Refund cooldown so Player can immediately enter a valid command
+	if target == "All":
+		for aid in agent_cooldowns.keys():
+			agent_cooldowns[aid] = 0.0
+	elif agent_cooldowns.has(target):
+		agent_cooldowns[target] = 0.0
+
+	is_initial_briefing = _last_was_initial_briefing
+	if is_initial_briefing:
+		title_label.text = "✦ BRIEFING AWAL ALLY SQUAD (TAHAP 5) ✦"
+		btn_send.text = "Spawn & Kirim Perintah"
+		btn_close_or_skip.text = "Lewati (Belum Spawn)"
+	else:
+		title_label.text = "✦ LIVE RE-COMMAND (CATATAN TAKTIS ALLY) ✦"
+		btn_send.text = "Kirim Catatan ke LLM"
+		btn_close_or_skip.text = "Tutup [ESC]"
+
+	visible = true
+	move_to_front()
+	pause_state_requested.emit(true)
+	show_error_alert("PERINTAH DITOLAK (%s): %s\n(Ally tidak di-spawn / tugas tidak diubah — silakan perbaiki instruksi.)" % [target, reason])
+	note_input.grab_focus()
+
 func show_error_alert(msg: String) -> void:
-	if error_alert_label:
+	if error_alert_panel and error_alert_label:
 		error_alert_label.text = "✖ " + msg
-		error_alert_label.visible = true
+		error_alert_panel.visible = true
 		call_deferred("_recenter_in_viewport")
 
 func _on_save_api_pressed() -> void:
